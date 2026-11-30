@@ -5,22 +5,29 @@
   },
   "metadata": {
     "description": "Real Agent's plugins for estate agents: the Real Agent knowledge base each firm keeps in its own Supabase project, its organisational knowledge base (OKB), and the agents that work in it.",
-    "version": "1.7.0"
+    "version": "3.0.0"
+  },
+  "renames": {
+    "okb": "knowledge-base",
+    "real-agent": "assistant"
   },
   "plugins": [
     {
-      "name": "real-agent",
-      "description": "The database operator, every member of staff's agent for their firm's Real Agent knowledge base, the organisational knowledge base (OKB), with the Dashboard button, which asks what is outstanding, and the skills every firm gets: adding staff, approving a model, getting started, ingesting from connectors, showing what is outstanding, updating plugins and support.",
-      "source": "./plugins/real-agent"
+      "name": "assistant",
+      "displayName": "Real Agent Assistant",
+      "description": "Real Agent's assistant, every member of staff's agent for their firm's Real Agent knowledge base, the organisational knowledge base (OKB), with the Dashboard button, which asks what is outstanding, and the plugins skill, which updates the firm's plugins on the computer. Real Agent's connector serves the skills every firm gets.",
+      "source": "./plugins/assistant"
     },
     {
-      "name": "okb",
-      "description": "Lets each person work in their firm's Real Agent knowledge base, its organisational knowledge base (OKB), in the firm's own Supabase project, within their own permissions: records, files and their search, the glossary and data dictionary, boards, graphs and printed PDFs.",
-      "source": "./plugins/okb"
+      "name": "knowledge-base",
+      "displayName": "Real Agent Knowledge Base",
+      "description": "Real Agent's knowledge base plugin. It lets each person work in their firm's Real Agent knowledge base, its organisational knowledge base (OKB), in the firm's own Supabase project, within their own permissions, with the tools that need the computer: the folder's sign-in, files in the agent folder, drawn boards and graphs, printed PDFs, code and workbooks, and the computer's check.",
+      "source": "./plugins/knowledge-base"
     },
     {
       "name": "business-analyst",
-      "description": "The business analyst, the agent of a firm's owner and administrators. It sets up Real Agent for the firm: its Real Agent knowledge base, the organisational knowledge base (OKB), in its own Supabase project. Then it keeps the firm's scopes, staff and grants, and interviews its people about their routines, saving each confirmed routine as a model of how the work is done today.",
+      "displayName": "Real Agent Business Analyst",
+      "description": "Real Agent's business analyst, the agent of a firm's owner and administrators. It sets up Real Agent for the firm: its Real Agent knowledge base, the organisational knowledge base (OKB), in its own Supabase project. Then it keeps the firm's scopes, staff and grants, with the skills Real Agent's connector serves.",
       "source": "./plugins/business-analyst"
     }
   ]

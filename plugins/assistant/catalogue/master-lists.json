@@ -1,0 +1,41 @@
+{
+  "title": "Starter master lists",
+  "description": "Real Agent's starter master lists for an estate agency: suppliers always, and conveyancers for an agency that does sales. The agency's CRM stays the record of its properties, applicants, vendors and landlords. Each list is a proposal the owner approves, filled for the agency's chosen systems with the knowledge-base plugin's fill_master_lists.",
+  "lists": [
+    {
+      "table": "supplier",
+      "meaning": "One company or person the agency buys a service from, such as a photographer, an EPC assessor, a floor plan maker, a sign board firm or a contractor.",
+      "when": { "always": true },
+      "fields": [
+        { "field": "name", "type": "text", "required": true, "meaning": "The supplier's company or trading name." },
+        { "field": "service", "type": "text", "required": true, "meaning": "What the agency buys from it, such as photography, EPCs, floor plans, boards or repairs." },
+        { "field": "contact_name", "type": "text", "required": false, "meaning": "The person the agency deals with at the supplier." },
+        { "field": "contact_email", "type": "email", "required": false, "meaning": "That person's email address." },
+        { "field": "contact_phone", "type": "phone", "required": false, "meaning": "That person's phone number." },
+        { "field": "area", "type": "text", "required": false, "meaning": "The towns or postcodes the supplier covers." },
+        { "field": "price", "type": "money", "required": false, "meaning": "What one job usually costs the agency, in pounds." },
+        { "field": "lead_time_days", "type": "number", "required": false, "meaning": "How many days from booking to the job being done." },
+        { "field": "insurance_expires", "type": "date", "required": false, "meaning": "When the supplier's public liability insurance ends, for a contractor who works in a property." }
+      ],
+      "codes": { "accounting": { "field": "accounts_code", "meaning": "The supplier's contact code in {system}." } },
+      "sources": {}
+    },
+    {
+      "table": "conveyancer",
+      "meaning": "One firm of solicitors or licensed conveyancers that acts for a buyer or a seller in the agency's sales.",
+      "when": { "services_any": ["sales"] },
+      "otherwise": "The agency does lettings alone, so no conveyancer acts in its work.",
+      "fields": [
+        { "field": "firm", "type": "text", "required": true, "meaning": "The conveyancing firm's name." },
+        { "field": "contact_name", "type": "text", "required": false, "meaning": "The conveyancer the agency usually deals with there." },
+        { "field": "contact_email", "type": "email", "required": false, "meaning": "That conveyancer's email address." },
+        { "field": "contact_phone", "type": "phone", "required": false, "meaning": "That conveyancer's phone number." },
+        { "field": "address", "type": "address", "required": false, "meaning": "The firm's office address." },
+        { "field": "referral_fee", "type": "money", "required": false, "meaning": "The fee the firm pays the agency for a client it refers, in pounds, which the agency must tell the client about." },
+        { "field": "recommended", "type": "true or false", "required": false, "meaning": "Whether the agency recommends the firm to its clients." }
+      ],
+      "codes": { "crm": { "field": "crm_code", "meaning": "The firm's contact code in {system}." } },
+      "sources": {}
+    }
+  ]
+}

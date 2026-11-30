@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-// Setup's helper, on the owner's computer, from this folder's files. The setup command, okb setup --owner, imports
+// Setup's helper, on the owner's computer, from this folder's files. The setup command, real-agent setup --owner, imports
 // it, and a person working by hand can run it. It needs Node alone, with no Supabase command-line tool. It needs no
 // password, key or token beyond the project's publishable key, which is public.
 //
 //   node build.mjs approve --ref <project reference> --folder <setup folder> --firm <firm's name> [--slug <slug>] [--reset]
 //   node build.mjs run --url <project URL> [--key <publishable key>] [--ref <project reference>] <file> [<file> ...]
-//   node build.mjs functions
 //   node build.mjs real-agent-code --folder <setup folder>
 //
 // approve prints one SQL statement, which the setup command runs through the Management API. It makes the okb_setup
@@ -19,9 +18,9 @@
 // run sends each file, in order, to the okb-setup hosted function, which runs it as postgres. It prints one line
 // per file, and stops at the first that fails, with the database's message. Exit code 1 then.
 //
-// functions prints, as JSON, each hosted function the setup command deploys through the Management API, in order:
-// its name, its verify_jwt setting, its entrypoint and the full path of each of its files, with the name each file
-// is deployed under.
+// FUNCTIONS names each hosted function the setup command deploys through the Management API, in order, with its
+// verify_jwt setting and the files it is deployed with. The functions' files are not in this plugin: Real Agent's
+// connector serves them to a firm's setup, and the setup command checks what it gets against this list.
 //
 // real-agent-code prints, one line each, the one-time invitation code okb-setup made for each of Real Agent's staff at
 // the owner's sign-in, which the sign-in saved to the setup folder's .okb-real-agent-code, readable by the owner alone:
@@ -33,14 +32,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { approveStatement, BUILD_FILES, FIRM, runFile, SLUG } from "../../../../knowledge-base/cli/setup-steps.mjs";
+export { BUILD_FILES, FIRM, runFile, SLUG };
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const PROJECT_REF = /^[a-z0-9]{20}$/;
-/** The files setup runs through okb-setup, in order. */
-export const BUILD_FILES = ["setup.sql", "file-search.sql", "file-search-scopes.sql", "schedule.sql", "first-administrator.sql"];
 /** The file in the setup folder that holds the owner's sign-in code. */
 export const OWNER_CODE_FILE = ".okb-owner-code";
-/** The file in the setup folder where the owner's sign-in saves Real Agent's invitation codes, as the okb plugin's sign-in-flow.mjs names it. */
+/** The file in the setup folder where the owner's sign-in saves Real Agent's invitation codes, as the knowledge-base plugin's sign-in-flow.mjs names it. */
 export const REAL_AGENT_CODE_FILE = ".okb-real-agent-code";
 
 /**
@@ -48,8 +47,10 @@ export const REAL_AGENT_CODE_FILE = ".okb-real-agent-code";
  * functions follow, each with every file it imports; then okb-invite, which stays, for the business analyst's invitations,
  * okb-join, where an invited person spends their code and chooses their password, password-reset, which gives an
  * administrator a person's reset code, okb-upgrade, which applies Real Agent's
- * signed upgrades for Real Agent's own actor, and graph-reader, which stays off until an administrator adds the firm's
- * own Anthropic API key.
+ * signed upgrades for Real Agent's own actor, login-open, which opens a shared login for the Login card alone, as Real
+ * Agent's connector signs each request, slack-approve, which records an approval given in Slack, on Real Agent's
+ * connector's signature alone, and graph-reader, which stays off until an administrator adds the firm's own
+ * Anthropic API key.
  */
 export const FUNCTIONS = [
   { name: "okb-setup", verify_jwt: false, files: ["index.ts", "real-agent.ts"] },
@@ -60,16 +61,16 @@ export const FUNCTIONS = [
   { name: "okb-join", verify_jwt: false, files: ["index.ts"] },
   { name: "password-reset", verify_jwt: true, files: ["index.ts"] },
   { name: "okb-upgrade", verify_jwt: true, files: ["index.ts", "upgrade-key.ts"] },
+  { name: "login-open", verify_jwt: true, files: ["index.ts", "login-key.ts"] },
+  { name: "slack-approve", verify_jwt: false, files: ["index.ts", "approve-key.ts"] },
   { name: "graph-reader", verify_jwt: false, files: ["index.ts", "prompt.ts"] },
 ];
 
 export const USAGE = `Usage: node build.mjs approve --ref <project reference> --folder <setup folder> --firm <firm's name> [--slug <slug>] [--reset]
        node build.mjs run --url <project URL> [--key <publishable key>] [--ref <project reference>] <file> [<file> ...]
-       node build.mjs functions
        node build.mjs real-agent-code --folder <setup folder>`;
 
 const sha256 = text => createHash("sha256").update(text, "utf8").digest("hex");
-const literal = text => `'${String(text).replaceAll("'", "''")}'`;
 
 /** A setup file's text as okb-setup runs it: schedule.sql with the project reference filled in. */
 export function fileText(name, ref, folder = HERE) {
@@ -80,10 +81,6 @@ export function fileText(name, ref, folder = HERE) {
   return text.replaceAll("<project reference>", ref);
 }
 
-/** A firm's slug: lower-case words and numbers joined by hyphens, 2 to 40 characters. */
-export const SLUG = /^(?=.{2,40}$)[a-z0-9]+(-[a-z0-9]+)*$/;
-/** A firm's name as Real Agent's connector takes it: 1 to 200 characters, with no control character. */
-export const FIRM = /^[^\p{Cc}]{1,200}$/u;
 
 /** The statement that makes okb_setup and approves the files and the owner's code, and the code file it wrote. */
 export function approve({ ref, folder, firm, slug, reset = false }, { here = HERE, code = randomBytes(32).toString("hex") } = {}) {
@@ -96,45 +93,9 @@ export function approve({ ref, folder, firm, slug, reset = false }, { here = HER
   writeFileSync(codeFile, `${code}\n`, { mode: 0o600 });
   try { chmodSync(codeFile, 0o600); } catch {}
   const files = [...(reset ? ["reset.sql"] : []), ...BUILD_FILES];
-  const rows = files.map(name => `(${literal(sha256(fileText(name, ref, here)))}, ${literal(name)})`).join(",\n ");
-  const sql = `create schema if not exists okb_setup;
-revoke all on schema okb_setup from public, anon, authenticated;
-create table if not exists okb_setup.approved (sha256 text primary key, name text not null, approved_at timestamptz not null default now());
-create table if not exists okb_setup.owner_code (sha256 text primary key, expires_at timestamptz not null);
-create table if not exists okb_setup.person (auth_user_id uuid primary key, name text not null, email text not null, role text not null check (role in ('owner', 'real_agent')));
-create table if not exists okb_setup.open_task (position int primary key, title text not null, description text not null, completion_requirements text not null);
-create table if not exists okb_setup.staff_code (email text primary key, name text not null, code_sha256 text not null, expires_at timestamptz not null);
-create table if not exists okb_setup.firm (one_row boolean primary key default true check (one_row), name text not null);
-alter table okb_setup.firm add column if not exists slug text;
-revoke all on all tables in schema okb_setup from public, anon, authenticated;
-delete from okb_setup.approved;
-insert into okb_setup.approved (sha256, name) values
- ${rows};
-delete from okb_setup.firm;
-insert into okb_setup.firm (name, slug) values (${literal(name)}, ${slug ? literal(slug) : "null"});
-delete from okb_setup.owner_code;
-insert into okb_setup.owner_code (sha256, expires_at) values (${literal(sha256(code))}, now() + interval '1 day');
-select name from okb_setup.approved order by approved_at, name;`;
+  // The statement itself is setup-steps.mjs's, which Real Agent's website setup sends too.
+  const sql = approveStatement({ rows: files.map(name => ({ sha256: sha256(fileText(name, ref, here)), name })), firm: name, slug, codeSha256: sha256(code) });
   return { sql, codeFile };
-}
-
-/** Sends one file to okb-setup. Returns { ok, problem }. */
-export async function runFile(url, key, name, text) {
-  const headers = { "Content-Type": "text/plain; charset=utf-8", ...(key ? { apikey: key } : {}) };
-  let res;
-  try { res = await fetch(`${url.replace(/\/+$/, "")}/functions/v1/okb-setup/sql`, { method: "POST", headers, body: text }); }
-  catch (err) { return { ok: false, problem: `the project could not be reached: ${err?.cause?.code ?? err?.message ?? err}` }; }
-  const body = await res.json().catch(() => null);
-  if (res.ok && body?.ok) return { ok: true };
-  return { ok: false, problem: body?.problem ?? `okb-setup answered HTTP ${res.status}` };
-}
-
-/** Each function to deploy, with the full path of each file. */
-export function functions(here = HERE) {
-  return FUNCTIONS.map(f => ({
-    name: f.name, verify_jwt: f.verify_jwt, entrypoint_path: "index.ts",
-    files: f.files.map(name => ({ name, path: join(here, "functions", f.name, name) })),
-  }));
 }
 
 /** The day a code runs out, in words, such as 1 November 2026. */
@@ -177,7 +138,6 @@ export async function main(argv, { say = line => process.stdout.write(`${line}\n
       fail(`The owner's sign-in code is in ${codeFile}.`);
       return 0;
     }
-    if (command === "functions") { say(JSON.stringify(functions(), null, 2)); return 0; }
     if (command === "real-agent-code") { for (const line of realAgentCodes(o.folder)) say(line); return 0; }
     if (command === "run") {
       const ref = o.ref ?? /^https:\/\/([a-z0-9]{20})\.supabase\.co\/?$/.exec(o.url ?? "")?.[1];

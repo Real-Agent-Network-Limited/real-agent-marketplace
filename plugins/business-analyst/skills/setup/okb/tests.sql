@@ -1,4 +1,4 @@
--- okb_tests 1.14.0
+-- okb_tests 1.19.0
 -- OKB: setup tests, installed as stored functions in their own schema, okb_tests.
 -- Install this file once, as the postgres login, then run the checks part by part, in order:
 --   select okb_tests.parts();
@@ -1235,7 +1235,7 @@ begin
  if bad is not null then raise exception 'FAIL anon execute on task helpers: %',bad; end if;
  select string_agg(p.oid::regprocedure::text,', ') into bad from pg_proc p join pg_namespace n on n.oid=p.pronamespace
   where n.nspname='okb' and p.proname like 'okb\_%' escape '\'
-  and (not has_function_privilege('authenticated',p.oid,'EXECUTE') or has_function_privilege('anon',p.oid,'EXECUTE'));
+  and (not has_function_privilege('authenticated',p.oid,'EXECUTE') or (has_function_privilege('anon',p.oid,'EXECUTE') and p.proname<>'okb_vls_status_save'));
  if bad is not null then raise exception 'FAIL okb_* execute grants: %',bad; end if;
  select string_agg(p.oid::regprocedure::text,', ') into bad from pg_proc p join pg_namespace n on n.oid=p.pronamespace
   where (n.nspname='okb_private' or (n.nspname='okb' and p.proname not like 'okb\_%' escape '\'))
@@ -1253,7 +1253,7 @@ begin
   and (has_sequence_privilege('authenticated',c.oid,'USAGE,SELECT,UPDATE') or has_sequence_privilege('anon',c.oid,'USAGE,SELECT,UPDATE'));
  if bad is not null then raise exception 'FAIL client sequence privileges: %',bad; end if;
  if not has_schema_privilege('authenticated','okb','USAGE') or has_schema_privilege('authenticated','okb','CREATE')
-  or has_schema_privilege('authenticated','okb_private','USAGE') or has_schema_privilege('anon','okb','USAGE')
+  or has_schema_privilege('authenticated','okb_private','USAGE') or has_schema_privilege('anon','okb','CREATE')
   or has_schema_privilege('anon','okb_private','USAGE') then raise exception 'FAIL schema privileges'; end if;
  select string_agg(format('%s in %s',m.rolname,g.rolname),', ') into bad from pg_roles m cross join pg_roles g
   where m.rolname in ('anon','authenticated','authenticator','service_role') and g.rolname in ('okb_owner','okb_identity','okb_writer','okb_reader')
@@ -4899,8 +4899,15 @@ begin
   if has_function_privilege('authenticated','okb_private.login_secret_read(uuid)','execute')
    or has_function_privilege('service_role','okb_private.login_secret_read(uuid)','execute')
    or has_function_privilege('authenticated','okb_private.login_secret_new(text)','execute')
-   or has_function_privilege('authenticated','okb_private.open_login(text)','execute') then
+   or has_function_privilege('authenticated','okb_private.open_login_for(uuid,text,timestamptz)','execute')
+   or has_function_privilege('anon','okb_private.open_login_for(uuid,text,timestamptz)','execute') then
    raise exception 'FAIL logins: a client role runs a Vault function'; end if;
+  -- service_role, which login-open uses, runs open_login_for and no other function of okb_private but the three steps
+  -- slack-approve takes, which suite 49 checks.
+  if not has_function_privilege('service_role','okb_private.open_login_for(uuid,text,timestamptz)','execute')
+   or exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace where s.nspname='okb_private'
+    and p.proname not in ('open_login_for','approval_to_send','approval_sent_for','decide_approval_for') and has_function_privilege('service_role',p.oid,'execute')) then
+   raise exception 'FAIL logins: service_role runs a function of okb_private other than open_login_for and slack-approve''s steps, or not it'; end if;
   if exists(select 1 from pg_proc where oid in ('okb.okb_save_login(uuid,text,text,text,text,text,text)'::regprocedure,'okb.okb_open_login(text)'::regprocedure) and provolatile<>'v') then
    raise exception 'FAIL logins: okb_save_login or okb_open_login is not volatile, so the Data API takes it in a URL'; end if;
   if exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace where s.nspname='okb_private' and p.proname like 'login_secret_%'
@@ -4939,9 +4946,32 @@ begin
   execute 'set local role authenticated';
   res:=okb.okb_find_logins();
   if jsonb_array_length(res->'logins')<>1 or res::text like '%Stored-check%' then raise exception 'FAIL logins: the reader''s list is %',res; end if;
-  res:=pg_temp.raised(okb.okb_open_login('LOGINS TEST PORTAL'));
+  -- The reader's own sign-in opens no password: okb_open_login refuses, naming the Login card.
+  res:=okb.okb_open_login('LOGINS TEST PORTAL');
+  if res->>'refused' is distinct from 'true' or res ? 'password' or res->>'problem' not like '%Login card%' then
+   raise exception 'FAIL logins: the reader''s own sign-in opened the login, or was refused as %',res->>'problem'; end if;
+  execute 'reset role';
+  -- login-open, as service_role, opens it for the reader, by its service in any case, once for each signed time.
+  perform set_config('request.jwt.claims','{}',true);
+  perform set_config('request.jwt.claims','',true);
+  execute 'set local role service_role';
+  res:=okb_private.open_login_for(r,'LOGINS TEST PORTAL',started);
   if res->>'password'<>third_pw or res->>'previous_password'<>second_pw or res->>'username'<>'ops@example.com' then
    raise exception 'FAIL logins: the reader opened %, %',res->>'username',res->>'service'; end if;
+  msg:=null;
+  begin perform okb_private.open_login_for(r,lid::text,started); exception when sqlstate '42501' then msg:=sqlerrm; end;
+  if msg is distinct from 'This request to open a login was used already. Open the login on the Login card again' then
+   raise exception 'FAIL logins: a signed time opened the login twice, or was refused as %',msg; end if;
+  -- Nobody without a full grant, and none of Real Agent's staff or an agent, opens it through login-open either.
+  foreach who in array array[o,w,bp,bt,ag] loop
+   msg:=null;
+   begin perform okb_private.open_login_for(who,lid::text,started); exception when sqlstate '42501' then msg:=sqlerrm; end;
+   if msg is distinct from 'No shared login by that name or id is one you may open' then
+    raise exception 'FAIL logins: % opened the login through login-open, or was refused as %',okb_private.actor_name(who),msg; end if;
+  end loop;
+  execute 'reset role';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
   -- The reader is refused a change and a removal.
   res:=okb.okb_save_login(lid,null,null,null,null,null,'Stored-check refused');
   if res->>'refused' is distinct from 'true' then raise exception 'FAIL logins: the reader changed a login'; end if;
@@ -5078,6 +5108,830 @@ begin
  end;
 end $ownset$;
 
+-- Upgrade 0017-connectors: no client role reaches the connectors' tables; only an administrator keeps an account's sealed
+-- keys, and any person reads them back as the same ciphertext; a write's idempotency key is claimed once, gives its
+-- answer to a repeat, refuses other input and is freed by a refusal; okb_connector_calls gives a record's calls to its
+-- reader alone; and a VLS status post is kept only with the account's login hash.
+create function okb_tests.suite_44_connectors() returns void language plpgsql set search_path = pg_catalog, public, extensions, okb, okb_private, okb_storage, storage, auth, file_search, okb_tests as $connectors$
+declare h uuid:=gen_random_uuid(); r uuid:=gen_random_uuid(); o uuid:=gen_random_uuid(); s uuid:=gen_random_uuid(); f uuid; got jsonb; n bigint;
+ kinds text[]:=array['activity','evidence']; sealed text:='c2VhbGVkIGtleXMgbWFkZSB1cCBmb3IgdGhlIHRlc3Q='; hash text:=repeat('b',64);
+begin
+ begin
+  if exists(select 1 from pg_class where oid in ('okb_private.connector_secret'::regclass,'okb_private.connector_call'::regclass,
+    'okb_private.connector_claim'::regclass,'okb_private.vls_status'::regclass) and not relrowsecurity) then
+   raise exception 'FAIL connectors: a table has no row-level security'; end if;
+  if exists(select 1 from unnest(array['okb_private.connector_secret','okb_private.connector_call','okb_private.connector_claim','okb_private.vls_status']) t
+    cross join unnest(array['anon','authenticated']) g where has_table_privilege(g,t,'SELECT,INSERT,UPDATE,DELETE')) then
+   raise exception 'FAIL connectors: a client role reaches a connector table'; end if;
+  if (select string_agg(p.proname,',' order by p.proname) from pg_proc p join pg_namespace x on x.oid=p.pronamespace
+    where x.nspname='okb' and has_function_privilege('anon',p.oid,'EXECUTE'))<>'okb_vls_status_save' then
+   raise exception 'FAIL connectors: anon executes another okb function than okb_vls_status_save'; end if;
+  raise notice 'ok - no client role reaches the connector tables, and anon executes okb_vls_status_save alone';
+
+  insert into auth.users(id) values(h),(r),(o);
+  perform okb_tests.approve_fixture(null);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(h,h,'Connectors test administrator','human',h,'administrator',true);
+  perform okb_tests.approve_fixture(h);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(r,r,'Connectors test reader','human',r,'restricted',true),(o,o,'Connectors test outsider','human',o,'restricted',true);
+  perform set_config('okb.provisioning_actor','',true);
+  insert into okb.scope(scope_id,code,display_name,description,created_by) values(s,'connectors_test','Connectors test scope','Rolled-back fixture',h);
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform pg_temp.raised(okb.okb_grant_permission(gen_random_uuid(),r,s,kinds,null,array['read','create','edit'],null,'Connectors test'));
+  got:=okb.okb_connector_secret_save('VLS','Test',sealed,'AAAAAAAAAAAAAAAA',hash);
+  execute 'reset role';
+  if got->>'connector'<>'vls' or got->>'account'<>'test' then raise exception 'FAIL connectors: the administrator''s save gives %',got; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  begin
+   perform okb.okb_connector_secret_save('vls','test','b3RoZXI=','AAAAAAAAAAAAAAAA',null);
+   raise exception 'FAIL connectors: a member of staff kept an account''s keys';
+  exception when insufficient_privilege then null;
+  end;
+  got:=okb.okb_connector_secret_get('vls','test');
+  f:=(pg_temp.raised(okb.okb_add_record('connectors_test','evidence','Connectors test evidence','Connectors test','{"summary":"Seen","standing":"stated"}'))->>'record_id')::uuid;
+  execute 'reset role';
+  if got->>'ciphertext'<>sealed or got->>'nonce'<>'AAAAAAAAAAAAAAAA' or got ? 'check_hash' or got->>'set_by'<>'Connectors test administrator' then
+   raise exception 'FAIL connectors: a member of staff reads % for the account',got; end if;
+  raise notice 'ok - only an administrator keeps an account''s sealed keys, and a member of staff reads the same ciphertext without its hash';
+
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-1',repeat('a',64),f);
+  if got<>'{"claimed":true}' then raise exception 'FAIL connectors: the first claim gives %',got; end if;
+  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-1',repeat('a',64),f);
+  if got->>'earlier'<>'running' then raise exception 'FAIL connectors: a claim while the first runs gives %',got; end if;
+  n:=okb.okb_connector_log('mintsoft','test','create_asn',f,'asn-1',repeat('a',64),'done',200,'{"asn_id":101}',null);
+  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-1',repeat('a',64),f);
+  if got->>'earlier'<>'done' or got->'answer'->>'asn_id'<>'101' then raise exception 'FAIL connectors: a repeat gives %',got; end if;
+  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-1',repeat('c',64),f);
+  if got<>'{"other_input":true}' then raise exception 'FAIL connectors: the same key with other input gives %',got; end if;
+  execute 'reset role';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-1',repeat('a',64),f);
+  if got<>'{"other_input":true}' then raise exception 'FAIL connectors: another person''s claim of the key gives %',got; end if;
+  execute 'reset role';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform okb.okb_connector_claim('mintsoft','test','create_asn','asn-2',repeat('a',64),f);
+  perform okb.okb_connector_log('mintsoft','test','create_asn',f,'asn-2',repeat('a',64),'refused',422,null,'Refused by the system');
+  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-2',repeat('a',64),f);
+  if got<>'{"claimed":true}' then raise exception 'FAIL connectors: a refused write''s key is not freed: %',got; end if;
+  execute 'reset role';
+  raise notice 'ok - a write''s key is claimed once, gives its answer to the same person''s repeat, refuses other input and another person, and is freed by a refusal';
+
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=okb.okb_connector_calls(f);
+  execute 'reset role';
+  if jsonb_array_length(got)<>2 or got->1->>'action'<>'create_asn' or got->1->'answer'->>'asn_id'<>'101' or got->1->>'actor_name'<>'Connectors test reader' then
+   raise exception 'FAIL connectors: the reader gets % for the record',got; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',o,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=okb.okb_connector_calls(f);
+  begin
+   perform okb.okb_connector_claim('mintsoft','test','create_asn','asn-3',repeat('a',64),f);
+   raise exception 'FAIL connectors: an outsider claimed a key for a record they may not read';
+  exception when insufficient_privilege then null;
+  end;
+  execute 'reset role';
+  if got<>'[]'::jsonb then raise exception 'FAIL connectors: the outsider gets % for a record they may not read',got; end if;
+  raise notice 'ok - okb_connector_calls gives a record''s calls to its reader, and an outsider neither reads them nor claims a key for it';
+
+  perform set_config('request.jwt.claims','{}',true);
+  execute 'set local role anon';
+  got:=okb.okb_vls_status_save('test',hash,'{"orderId":55,"orderNo":"PO-55","status":"RECEIVED","lineItems":[{"itemCode":"A1"}]}');
+  begin
+   perform okb.okb_vls_status_save('test',repeat('c',64),'{"orderId":56,"orderNo":"PO-56","status":"RECEIVED","lineItems":[]}');
+   raise exception 'FAIL connectors: a status post with another login was kept';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+   perform okb.okb_vls_status_save('other',hash,'{"orderId":57,"orderNo":"PO-57","status":"RECEIVED","lineItems":[]}');
+   raise exception 'FAIL connectors: a status post for an account never connected was kept';
+  exception when insufficient_privilege then null;
+  end;
+  execute 'reset role';
+  if (got->>'status_id') is null or (select count(*) from okb_private.vls_status where account='test')<>1 then
+   raise exception 'FAIL connectors: the status posts kept are %',(select jsonb_agg(v.order_no) from okb_private.vls_status v); end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=okb.okb_vls_status('test',55);
+  execute 'reset role';
+  if got->>'status'<>'RECEIVED' or got->>'order_no'<>'PO-55' then raise exception 'FAIL connectors: okb_vls_status gives %',got; end if;
+  perform set_config('request.jwt.claims','{}',true);
+  raise notice 'ok - a VLS status post is kept only with the account''s login hash, and read back with okb_vls_status';
+  raise exception using errcode='PHT44',message='Rollback connectors fixtures';
+ exception when sqlstate 'PHT44' then null;
+ end;
+end $connectors$;
+
+-- Upgrade 0018-provider-actors: Real Agent's staff carry a lasting mark. A grant from the real_agent template marks its
+-- holder, given at provisioning or by a signed-in administrator. A client's own grant does not, nor one that adds files to
+-- the plugins scope, nor one whose typed reason names another template. No actor is inserted marked, nobody clears or
+-- sets the mark by hand, and only okb_owner may update the column. The mark survives a rename, and the actor's history
+-- gives it. mark_provider_actors, as the upgrade runs it, marks an actor named "<name> (Real Agent)", and one with a grant
+-- that adds files to the plugins scope, as the template 0009 renamed gave, and leaves the firm's own staff, one whose
+-- reason names another template among them. Each marked actor, renamed or not, lists and opens no login; the firm's
+-- own staff still do, one an administrator later lets add plugin files among them.
+create function okb_tests.suite_45_provider_actors() returns void language plpgsql set search_path = pg_catalog, public, extensions, okb, okb_private, okb_storage, storage, auth, file_search, okb_tests as $provider$
+declare h uuid:=gen_random_uuid(); c uuid:=gen_random_uuid(); t uuid:=gen_random_uuid(); n uuid:=gen_random_uuid(); e uuid:=gen_random_uuid();
+ p uuid:=gen_random_uuid(); g uuid:=gen_random_uuid(); f uuid:=gen_random_uuid(); i uuid:=gen_random_uuid(); forged uuid:=gen_random_uuid(); sc uuid:=gen_random_uuid(); pl uuid; msg text; res jsonb; lid uuid;
+ who uuid; r text;
+begin
+ begin
+  insert into auth.users(id) values(h),(c),(t),(n),(e),(p),(g),(f),(i);
+  perform okb_tests.approve_fixture(null);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(h,h,'Provider test administrator','human',h,'administrator',true);
+  perform okb_tests.approve_fixture(h);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(c,c,'Provider test client staff','human',c,'restricted',true),(t,t,'Provider test template (Real Agent)','human',t,'restricted',true),
+    (n,n,'Provider test named (Real Agent)','human',n,'restricted',true),(e,e,'Provider test earlier template','human',e,'restricted',true),
+    (p,p,'Provider test plugins','human',p,'restricted',true),(g,g,'Provider test signed-in grant','human',g,'restricted',true),
+    (f,f,'Provider test finance template','human',f,'restricted',true),(i,i,'Provider test own IT','human',i,'restricted',true);
+  -- No actor is inserted marked.
+  msg:=null;
+  begin
+   insert into okb.actor(actor_id,display_name,actor_kind,accountable_human_id,authority_class,enabled,provider)
+    values(forged,'Provider test forged','human',forged,'restricted',true,true);
+  exception when sqlstate '23514' then msg:=sqlerrm;
+  end;
+  if msg is distinct from 'An actor is marked as Real Agent''s staff only by a grant that makes them so' then
+   raise exception 'FAIL provider: an actor was inserted marked, or refused as %',msg; end if;
+  perform set_config('okb.provisioning_actor','',true);
+  insert into okb.scope(scope_id,code,display_name,description,created_by) values(sc,'auth_test_provider','Provider test scope','Rolled-back fixture',h);
+  select scope_id into pl from okb.scope where code='plugins';
+  if pl is null then
+   pl:=gen_random_uuid();
+   insert into okb.scope(scope_id,code,display_name,description,created_by) values(pl,'plugins','Plugins','Rolled-back fixture',h);
+  end if;
+  foreach who in array array[c,t,n,e,p,f,i] loop
+   r:=case who when t then 'The real_agent access template.' when e then 'The formerprovider access template.'
+    when f then 'The finance access template.' else 'Rolled-back fixture' end;
+   perform okb_private.provision_grant(h,gen_random_uuid(),who,sc,array['evidence'],null,array['read'],null::timestamptz,r);
+  end loop;
+  -- The earlier template's holder, as that template gave, and another, can add files to the plugins scope.
+  perform okb_private.provision_grant(h,gen_random_uuid(),p,pl,array['evidence'],null,array['read','create'],null::timestamptz,'Rolled-back fixture');
+  perform okb_private.provision_grant(h,gen_random_uuid(),e,pl,array['evidence'],null,array['read','create'],null::timestamptz,'The formerprovider access template.');
+  if not (select provider from okb.actor where actor_id=t) or exists(select 1 from okb.actor where actor_id in (c,n,e,p,f,i) and provider) then
+   raise exception 'FAIL provider: the grants marked % of the seven actors, not the real_agent template''s holder alone',
+    (select count(*) from okb.actor where actor_id in (c,t,n,e,p,f,i) and provider); end if;
+  if not exists(select 1 from okb.actor_change where actor_id=t and field='provider' and new_value='true'::jsonb and changed_by_actor_id=h) then
+   raise exception 'FAIL provider: the actor''s history does not give the mark, approved by the grant''s issuer'; end if;
+
+  -- The mark survives a rename, and nobody clears or sets it by hand; only okb_owner may update the column.
+  perform okb_tests.approve_fixture(h);
+  update okb.actor set display_name='Provider test template renamed' where actor_id=t;
+  if not (select provider from okb.actor where actor_id=t) then raise exception 'FAIL provider: a rename cleared the mark'; end if;
+  foreach who in array array[t,c] loop
+   msg:=null;
+   begin update okb.actor set provider=not provider where actor_id=who; exception when sqlstate '23514' then msg:=sqlerrm; end;
+   if msg is distinct from 'An actor''s mark as Real Agent''s staff is set only by a grant that makes them so, and never cleared' then
+    raise exception 'FAIL provider: the mark was changed by hand, or refused as %',msg; end if;
+  end loop;
+  perform set_config('okb.provisioning_actor','',true);
+  if exists(select 1 from unnest(array['anon','authenticated','service_role','okb_identity','okb_writer','okb_reader']) x(role)
+   where has_column_privilege(x.role,'okb.actor','provider','update')) then
+   raise exception 'FAIL provider: a role other than okb_owner may update the mark'; end if;
+
+  -- A signed-in administrator's grant from the real_agent template marks its holder too, approved by them.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform pg_temp.raised(okb.okb_grant_permission(gen_random_uuid(),g,sc,array['evidence'],null,array['read'],null,'The real_agent access template.'));
+  execute 'reset role';
+  if not (select provider from okb.actor where actor_id=g)
+   or not exists(select 1 from okb.actor_change where actor_id=g and field='provider' and new_value='true'::jsonb and changed_by_actor_id=h) then
+   raise exception 'FAIL provider: a signed-in administrator''s real_agent grant did not mark its holder, approved by them'; end if;
+
+  -- The upgrade's sweep marks the actor named "(Real Agent)" and each who can add plugin files, the earlier template's
+  -- holder among them, and not the firm's own staff, one whose typed reason names another template among them.
+  perform okb_private.mark_provider_actors();
+  if exists(select 1 from okb.actor where actor_id in (n,e,p) and not provider) or exists(select 1 from okb.actor where actor_id in (c,f,i) and provider) then
+   raise exception 'FAIL provider: mark_provider_actors marked %, not the named actor and the plugin file holders alone',
+    (select string_agg(display_name,', ' order by display_name) from okb.actor where actor_id in (c,n,e,p,f,i) and provider); end if;
+
+  -- Later, a signed-in administrator lets one of their own staff add plugin files: that marks nobody.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform pg_temp.raised(okb.okb_grant_permission(gen_random_uuid(),i,pl,array['evidence'],null,array['read','create'],null,'Their IT work'));
+  execute 'reset role';
+  if (select provider from okb.actor where actor_id=i) then
+   raise exception 'FAIL provider: an administrator''s own grant on the plugins scope marked its holder as Real Agent''s staff'; end if;
+
+  -- An administrator adds a login. Only the firm's own staff lists it, and login-open gives it to them alone.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  res:=pg_temp.raised(okb.okb_save_login(null,'auth_test_provider','Provider test portal',null,'staff@example.com',null,'Provider-check '||md5(random()::text)));
+  lid:=(res->'login'->>'login_id')::uuid;
+  execute 'reset role';
+  foreach who in array array[c,t,n,e,p,g,f,i] loop
+   perform set_config('request.jwt.claims',jsonb_build_object('sub',who,'role','authenticated')::text,true);
+   execute 'set local role authenticated';
+   res:=okb.okb_find_logins();
+   execute 'reset role';
+   if jsonb_array_length(res->'logins')<>(who in (c,f,i))::int then
+    raise exception 'FAIL provider: % lists % logins',okb_private.actor_name(who),jsonb_array_length(res->'logins'); end if;
+   perform set_config('request.jwt.claims','{}',true);
+   perform set_config('request.jwt.claims','',true);
+  execute 'set local role service_role';
+   msg:=null;
+   begin res:=okb_private.open_login_for(who,lid::text,clock_timestamp()); exception when sqlstate '42501' then msg:=sqlerrm; end;
+   execute 'reset role';
+   if (who in (c,f,i) and msg is not null) or (who not in (c,f,i) and msg is distinct from 'No shared login by that name or id is one you may open') then
+    raise exception 'FAIL provider: login-open gave % the login, or refused them as %',okb_private.actor_name(who),msg; end if;
+  end loop;
+  perform set_config('request.jwt.claims','{}',true);
+  raise exception using errcode='PHT45',message='Rollback provider fixtures';
+ exception when sqlstate 'PHT45' then null;
+ end;
+end $provider$;
+
+-- Upgrade 0019-maintenance-access: Real Agent's maintenance access is kept and read by an administrator and by Real Agent's
+-- staff, marked provider, alone; the firm's own staff are refused both; and what is read is the ciphertext that was kept.
+create function okb_tests.suite_46_maintenance_access() returns void language plpgsql set search_path = pg_catalog, public, extensions, okb, okb_private, okb_storage, storage, auth, file_search, okb_tests as $maintenance$
+declare h uuid:=gen_random_uuid(); r uuid:=gen_random_uuid(); b uuid:=gen_random_uuid(); got jsonb; msg text;
+ sealed text:='bWFpbnRlbmFuY2UgYWNjZXNzIG1hZGUgdXAgZm9yIHRoZSB0ZXN0'; again text:='YSBuZXcgbWFpbnRlbmFuY2UgdG9rZW4gZm9yIHRoZSB0ZXN0';
+begin
+ begin
+  insert into auth.users(id) values(h),(r),(b);
+  perform okb_tests.approve_fixture(null);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(h,h,'Maintenance test administrator','human',h,'administrator',true);
+  perform okb_tests.approve_fixture(h);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(r,r,'Maintenance test staff','human',r,'restricted',true),(b,b,'Maintenance test provider','human',b,'restricted',true);
+  perform okb_private.mark_provider(b,h);
+  perform set_config('okb.provisioning_actor','',true);
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=okb.okb_maintenance_access_save(sealed,'AAAAAAAAAAAAAAAA');
+  execute 'reset role';
+  if got->>'connector'<>'supabase' or got->>'account'<>'maintenance' then raise exception 'FAIL maintenance access: the administrator''s save gives %',got; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  msg:=null;
+  begin perform okb.okb_maintenance_access(); exception when insufficient_privilege then msg:=sqlerrm; end;
+  if msg is null then raise exception 'FAIL maintenance access: the firm''s own staff read it'; end if;
+  msg:=null;
+  begin perform okb.okb_maintenance_access_save(again,'BBBBBBBBBBBBBBBB'); exception when insufficient_privilege then msg:=sqlerrm; end;
+  if msg is null then raise exception 'FAIL maintenance access: the firm''s own staff kept it'; end if;
+  execute 'reset role';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',b,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=okb.okb_maintenance_access();
+  if got->>'ciphertext'<>sealed or got->>'nonce'<>'AAAAAAAAAAAAAAAA' then
+   execute 'reset role'; raise exception 'FAIL maintenance access: Real Agent''s staff read %',got; end if;
+  perform okb.okb_maintenance_access_save(again,'BBBBBBBBBBBBBBBB');
+  got:=okb.okb_maintenance_access();
+  execute 'reset role';
+  if got->>'ciphertext'<>again or (select set_by from okb_private.connector_secret where connector='supabase' and account='maintenance')<>b then
+   raise exception 'FAIL maintenance access: Real Agent''s staff''s new token reads back as %',got; end if;
+  raise notice 'ok - an administrator and Real Agent''s staff keep and read the maintenance access, and the firm''s own staff do neither';
+  raise exception using errcode='PHT46',message='Rollback maintenance access fixtures';
+ exception when sqlstate 'PHT46' then null;
+ end;
+end $maintenance$;
+
+-- Suite 47: master lists each business defines. Upgrade 0020-client-master-data. A proposal with a type off the list is
+-- refused, naming the field. A proposal no decision approves, or one only a member of staff approved, makes no table. An
+-- administrator's approval makes the table with its fields and the four every table keeps. A member of staff with a grant
+-- adds a row, and its version is kept with who made it; a stale save is refused. A load links a record whose email
+-- matches, starts a row from a source that creates them, and raises one task for a record that matches no row; the same
+-- page again changes nothing and raises no task. A version that drops a field, once approved, retires it: its data stays,
+-- and no read shows it or save changes it. A person without the grant finds no rows. A due schedule raises one task.
+create function okb_tests.suite_47_master_data() returns void language plpgsql set search_path = pg_catalog, public, extensions, okb, okb_private, okb_storage, storage, auth, file_search, okb_tests as $master$
+declare h uuid:=gen_random_uuid(); st uuid:=gen_random_uuid(); no uuid:=gen_random_uuid(); sc uuid:=gen_random_uuid(); pv jsonb; v1 jsonb; v2 jsonb; r jsonb;
+ d jsonb; l jsonb; fields jsonb; sources jsonb; msg text; mid uuid; n int; tbl text:='master_test_customer'; cols text[];
+begin
+ begin
+  insert into auth.users(id) values(h),(st),(no);
+  perform okb_tests.approve_fixture(null);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(h,h,'Master test administrator','human',h,'administrator',true);
+  perform okb_tests.approve_fixture(h);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(st,st,'Master test staff','human',st,'restricted',true),(no,no,'Master test outsider','human',no,'restricted',true);
+  insert into okb.scope(scope_id,code,display_name,description,created_by) values(sc,'master_test','Master test','Rolled-back fixture',h);
+  perform okb_private.provision_grant(h,gen_random_uuid(),st,sc,array['model','decision','activity'],null,array['read','create','edit','decide'],null::timestamptz,'Master test');
+  perform set_config('okb.provisioning_actor','',true);
+  fields:='[{"field":"email","type":"email","required":true,"meaning":"Where the customer is written to."},
+   {"field":"name","type":"text","required":true,"meaning":"The customer''s name."},
+   {"field":"phone","type":"phone","required":false,"meaning":"The customer''s phone."},
+   {"field":"credit_limit","type":"money","required":false,"meaning":"What the customer may owe."},
+   {"field":"first_order_on","type":"date","required":false,"meaning":"The day of their first order."}]';
+  sources:='[{"system":"shopify","account":"main","id":"id","email":"email","creates":true,"read":{"action":"query","rows":"data.customers.nodes"},"fields":{"email":"email","name":"displayName","phone":"phone"}},
+   {"system":"mintsoft","account":"main","id":"ID","email":"email","creates":false,"read":{"action":"get","rows":"mintsoft"},"fields":{"email":"Email","name":"Name"}}]';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',st,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  -- A type off the list is refused, naming the field.
+  msg:=null;
+  begin perform okb.okb_propose_master(tbl,'Made-up customers.',fields||'[{"field":"photo","type":"blob","required":false,"meaning":"A photo."}]',sources,'Master test','master_test',true);
+  exception when invalid_parameter_value then msg:=sqlerrm; end;
+  if msg is distinct from 'The field photo has type "blob", which is not one of: text, number, money, date, true or false, email, phone, address, link' then
+   execute 'reset role'; raise exception 'FAIL master data: a blob field gives %',msg; end if;
+  pv:=pg_temp.raised(okb.okb_propose_master(tbl,'Made-up customers.',fields,sources,'Master test','master_test',true));
+  v1:=pg_temp.raised(okb.okb_save_version(pv->'request',(pv->>'authorisation_id')::uuid));
+  -- No approval, then a member of staff's own approval: no table either time.
+  r:=okb.okb_master_apply((v1->>'record_id')::uuid);
+  if r->>'refused' is distinct from 'true' or r->>'problem' not like 'No decision approves%' then execute 'reset role'; raise exception 'FAIL master data: an unapproved proposal gives %',r; end if;
+  execute 'reset role';
+  -- A person with no grant on the proposal's scope is refused it.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',no,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  r:=okb.okb_master_apply((v1->>'record_id')::uuid);
+  execute 'reset role';
+  if r->>'refused' is distinct from 'true' or r->>'problem'<>'Scope or record unavailable' then raise exception 'FAIL master data: a person with no grant runs okb_master_apply: %',r; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',st,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  pv:=pg_temp.raised(okb.okb_add_record('master_test','decision','Master list: customer, version 1, approved','Master test',jsonb_build_object('question','Approve it?',
+    'alternatives',jsonb_build_array('Approve','Ask for changes'),'decision','Approved','rationale','Yes.','decided_on','2026-11-27'),null,true));
+  perform pg_temp.raised(okb.okb_save_version(jsonb_set(pv->'request','{links}',jsonb_build_array(jsonb_build_object('target_version_id',v1->>'version_id','relation','supports'))),
+   (pv->>'authorisation_id')::uuid));
+  r:=okb.okb_master_apply((v1->>'record_id')::uuid);
+  execute 'reset role';
+  if r->>'refused' is distinct from 'true' or r->>'problem' not like 'A master table is made only from a version an administrator approved%'
+   or to_regclass('okb_master.'||tbl) is not null then raise exception 'FAIL master data: a member of staff''s approval gives %',r; end if;
+  -- The administrator's approval makes the table.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  pv:=pg_temp.raised(okb.okb_add_record('master_test','decision','Master list: customer, version 1, approved by the owner','Master test',jsonb_build_object('question','Approve it?',
+    'alternatives',jsonb_build_array('Approve','Ask for changes'),'decision','Approved by the owner','rationale','Yes.','decided_on','2026-11-28'),null,true));
+  perform pg_temp.raised(okb.okb_save_version(jsonb_set(pv->'request','{links}',jsonb_build_array(jsonb_build_object('target_version_id',v1->>'version_id','relation','supports'))),
+   (pv->>'authorisation_id')::uuid));
+  r:=pg_temp.raised(okb.okb_master_apply((v1->>'record_id')::uuid));
+  execute 'reset role';
+  select array_agg(column_name::text order by ordinal_position) into cols from information_schema.columns where table_schema='okb_master' and table_name=tbl;
+  if cols is distinct from array['master_id','created_at','changed_at','changed_by','email','name','phone','credit_limit','first_order_on']
+   or r->'added'<>'["email","name","phone","credit_limit","first_order_on"]'::jsonb or to_regclass('okb_master.'||tbl||'_source') is null then
+   raise exception 'FAIL master data: the approved proposal made %, %',cols,r; end if;
+  raise notice 'ok - an approved master proposal makes its table with its five fields and the four every table keeps; a blob, no approval and a member of staff''s approval make none';
+  -- A row, its version and a stale save.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',st,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  r:=pg_temp.raised(okb.okb_save_master_row(tbl,null,'{"email":"Ada@Example.test","name":"Ada Example","credit_limit":250.5}','Master test'));
+  mid:=(r->>'master_id')::uuid;
+  msg:=null;
+  begin perform okb.okb_save_master_row(tbl,mid,'{"name":"Ada E."}','Master test','2000-01-01'::timestamptz); exception when serialization_failure then msg:=sqlerrm; end;
+  if msg is null then execute 'reset role'; raise exception 'FAIL master data: a stale save was kept'; end if;
+  -- A load: the shop starts a row and links the one whose email matches; the warehouse links one and raises a task for the other.
+  l:=pg_temp.raised(okb.okb_master_load_start(tbl));
+  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'shopify','main','[{"source_id":"1","values":{"email":"ada@example.test","name":"Ada Example","phone":"+44 20 0000 0001"}},
+   {"source_id":"2","values":{"email":"bo@example.test","name":"Bo Example"}}]'));
+  if (d->>'linked')::int<>1 or (d->>'created')::int<>1 or (d->>'filled')::int<>1 or (d->>'tasks')::int<>0 then execute 'reset role'; raise exception 'FAIL master data: the shop''s page gives %',d; end if;
+  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'mintsoft','main','[{"source_id":"7","values":{"Email":"x","email":"bo@example.test","name":"Bo Example"}},
+   {"source_id":"8","values":{"email":"cy@example.test","name":"Ada Example"}}]'));
+  if (d->>'linked')::int<>1 or (d->>'created')::int<>0 or (d->>'tasks')::int<>1 then execute 'reset role'; raise exception 'FAIL master data: the warehouse''s page gives %',d; end if;
+  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'mintsoft','main','[{"source_id":"7","values":{"email":"bo@example.test","name":"Bo Example"}},
+   {"source_id":"8","values":{"email":"cy@example.test","name":"Ada Example"}}]'));
+  if (d->>'unchanged')::int<>1 or (d->>'tasks')::int<>0 or (d->>'linked')::int<>0 then execute 'reset role'; raise exception 'FAIL master data: the same page again gives %',d; end if;
+  perform pg_temp.raised(okb.okb_master_load_end((l->>'load_id')::uuid,'done'));
+  execute 'reset role';
+  select count(*) into n from okb.record_version v join okb.record x using(record_id) where x.scope_id=sc and x.kind='activity'
+   and v.title='Match a record from mintsoft main to the master_test_customer master list: 8' and v.payload->>'assignee_actor_id'=st::text;
+  if n<>1 then raise exception 'FAIL master data: the unmatched record raised % tasks',n; end if;
+  -- The row's save, its link to the shop's record 1 and the phone the shop filled are each a version, by the person.
+  if (select count(*) from okb_private.master_row_version where table_name=tbl and master_id=mid and changed_by=st)<>3
+   or not exists(select 1 from okb_private.master_row_version where table_name=tbl and master_id=mid and version_number=2
+    and row_values->'sources'='[{"system":"shopify","account":"main","source_id":"1"}]'::jsonb and reason='Loaded from shopify main') then
+   raise exception 'FAIL master data: the row''s versions, its link among them, are not kept with who made them: %',
+    (select jsonb_agg(to_jsonb(v)) from okb_private.master_row_version v where table_name=tbl and master_id=mid); end if;
+  raise notice 'ok - a load links the records whose email matches, starts rows from the shop and raises one task for the record that matches none; the same page again changes nothing';
+  -- A version without phone, approved, retires it: its data stays, and no read shows it or save changes it.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  pv:=pg_temp.raised(okb.okb_propose_master(tbl,'Made-up customers.',(select jsonb_agg(x) from jsonb_array_elements(fields) x where x->>'field'<>'phone'),
+   '[{"system":"shopify","account":"main","id":"id","email":"email","creates":true,"read":{"action":"query","rows":"data.customers.nodes"},"fields":{"email":"email","name":"displayName"}}]',
+   'Master test','master_test',true));
+  v2:=pg_temp.raised(okb.okb_save_version(pv->'request',(pv->>'authorisation_id')::uuid));
+  pv:=pg_temp.raised(okb.okb_add_record('master_test','decision','Master list: customer, version 2, approved','Master test',jsonb_build_object('question','Approve it?',
+    'alternatives',jsonb_build_array('Approve','Ask for changes'),'decision','Approved without phone','rationale','Yes.','decided_on','2026-11-29'),null,true));
+  perform pg_temp.raised(okb.okb_save_version(jsonb_set(pv->'request','{links}',jsonb_build_array(jsonb_build_object('target_version_id',v2->>'version_id','relation','supports'))),
+   (pv->>'authorisation_id')::uuid));
+  r:=pg_temp.raised(okb.okb_master_apply((v2->>'record_id')::uuid));
+  if r->'retired'<>'["phone"]'::jsonb then execute 'reset role'; raise exception 'FAIL master data: the second version retires %',r; end if;
+  r:=pg_temp.raised(okb.okb_find_master_rows(tbl));
+  if exists(select 1 from jsonb_array_elements(r->'items') i where i ? 'phone') or exists(select 1 from jsonb_array_elements(r->'fields') f where f->>'field'='phone') then
+   execute 'reset role'; raise exception 'FAIL master data: a read shows the retired field: %',r; end if;
+  msg:=null;
+  begin perform okb.okb_save_master_row(tbl,mid,'{"phone":"+44 20 0000 0002"}','Master test',(r->'items'->0->>'changed_at')::timestamptz); exception when invalid_parameter_value then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is distinct from 'The field phone is retired, so no save changes it' then raise exception 'FAIL master data: a save of the retired field gives %',msg; end if;
+  execute format('select count(phone) from okb_master.%I',tbl) into n;
+  if n<>1 then raise exception 'FAIL master data: the retired field''s data was not kept'; end if;
+  raise notice 'ok - a field the approved version drops is retired: its column keeps its data, and no read shows it or save changes it';
+  -- Linking a record to a row with no field changed is a version, by the person, with the link in it.
+  execute format('select to_jsonb(changed_at) from okb_master.%I where master_id=$1',tbl) into d using mid;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',st,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  r:=pg_temp.raised(okb.okb_save_master_row(tbl,mid,'{}','Settling a match task',(d#>>'{}')::timestamptz,'{"system":"shopify","account":"main","source_id":"9"}'));
+  execute 'reset role';
+  if (r->>'version_number')::int<>4 or (select row_values->'sources' from okb_private.master_row_version where table_name=tbl and master_id=mid and version_number=4)
+    <>'[{"system":"shopify","account":"main","source_id":"1"},{"system":"shopify","account":"main","source_id":"9"}]'::jsonb
+   or (select reason from okb_private.master_row_version where table_name=tbl and master_id=mid and version_number=4)<>'Settling a match task' then
+   raise exception 'FAIL master data: a link alone is not kept as a version: %',r; end if;
+  -- The person's own load under way, whose sign-in ran out, ends when they start it again.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',st,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  l:=pg_temp.raised(okb.okb_master_load_start(tbl));
+  d:=pg_temp.raised(okb.okb_master_load_start(tbl));
+  execute 'reset role';
+  if (select outcome||': '||problem from okb_private.master_load where load_id=(l->>'load_id')::uuid)<>'failed: Started again by the person who started it.'
+   or (select ended_at from okb_private.master_load where load_id=(d->>'load_id')::uuid) is not null then
+   raise exception 'FAIL master data: a load started again gives % and %',l,d; end if;
+  update okb_private.master_load set ended_at=clock_timestamp(),outcome='done' where load_id=(d->>'load_id')::uuid;
+  raise notice 'ok - a person with no grant runs no okb_master_apply; a link alone is a version; a load started again ends the person''s own load under way';
+  -- A source's match field links a record whose code matches exactly one row, and a row linked from the same system
+  -- already is a task.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  pv:=pg_temp.raised(okb.okb_propose_master('master_test_part','Made-up parts.','[{"field":"sku","type":"text","required":true,"meaning":"The part''s code."},
+    {"field":"name","type":"text","required":false,"meaning":"The part''s name."}]',
+   '[{"system":"shopify","account":"main","id":"id","creates":true,"read":{"action":"query","rows":"nodes"},"fields":{"sku":"sku","name":"title"}},
+     {"system":"mintsoft","account":"main","id":"ID","match":"sku","creates":false,"read":{"action":"get","rows":"mintsoft"},"fields":{"sku":"SKU"}}]',
+   'Master test','master_test',true));
+  v2:=pg_temp.raised(okb.okb_save_version(pv->'request',(pv->>'authorisation_id')::uuid));
+  pv:=pg_temp.raised(okb.okb_add_record('master_test','decision','Master list: part, approved','Master test',jsonb_build_object('question','Approve it?',
+    'alternatives',jsonb_build_array('Approve','Ask for changes'),'decision','Approved the parts','rationale','Yes.','decided_on','2026-11-28'),null,true));
+  perform pg_temp.raised(okb.okb_save_version(jsonb_set(pv->'request','{links}',jsonb_build_array(jsonb_build_object('target_version_id',v2->>'version_id','relation','supports'))),
+   (pv->>'authorisation_id')::uuid));
+  perform pg_temp.raised(okb.okb_master_apply((v2->>'record_id')::uuid));
+  l:=pg_temp.raised(okb.okb_master_load_start('master_test_part'));
+  perform pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'shopify','main','[{"source_id":"1","values":{"sku":"TEA-1","name":"Made-up tea"}},{"source_id":"2","values":{"sku":"TEA-2"}}]'));
+  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'mintsoft','main','[{"source_id":"77","values":{"sku":"TEA-1"}},{"source_id":"78","values":{"sku":"TEA-1"}}]'));
+  execute 'reset role';
+  if (d->>'linked')::int<>1 or (d->>'tasks')::int<>1
+   or not exists(select 1 from okb_master.master_test_part_source s join okb_master.master_test_part p using (master_id) where s.system='mintsoft' and s.source_id='77' and p.sku='TEA-1') then
+   raise exception 'FAIL master data: matching by sku gives %',d; end if;
+  raise notice 'ok - a source''s match field links a record whose code matches one row, and a second record for a row its system links already is a task';
+  -- A person without the grant finds no rows.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',no,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  msg:=null;
+  begin perform okb.okb_find_master_rows(tbl); exception when insufficient_privilege then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is distinct from 'Scope or record unavailable' then raise exception 'FAIL master data: a person without the grant reads the rows: %',msg; end if;
+  -- A due schedule raises one task, and runs again raise none while it is open.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',st,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform pg_temp.raised(okb.okb_master_schedule(tbl,24,'Master test'));
+  execute 'reset role';
+  perform set_config('request.jwt.claims','',true);
+  update okb_private.master_table set next_load_at=clock_timestamp()-interval '1 hour' where table_name=tbl;
+  r:=okb_private.master_loads_due();
+  update okb_private.master_table set next_load_at=clock_timestamp()-interval '1 hour' where table_name=tbl;
+  d:=okb_private.master_loads_due();
+  if jsonb_array_length(coalesce((select jsonb_agg(x) from jsonb_array_elements(r) x where x->>'table'=tbl),'[]'))<>1
+   or exists(select 1 from jsonb_array_elements(d) x where x->>'table'=tbl) or (select next_load_at<=clock_timestamp() from okb_private.master_table where table_name=tbl) then
+   raise exception 'FAIL master data: the due schedule gives % then %',r,d; end if;
+  raise notice 'ok - a person without the grant finds no rows, and a due schedule raises one task while it is open';
+  raise exception using errcode='PHT47',message='Rollback master data fixtures';
+ exception when sqlstate 'PHT47' then null;
+ end;
+end $master$;
+
+-- Suite 48: each person's own sign-in to a connector's account. Upgrade 0022-person-connector-secrets. A person keeps
+-- their own sealed token for an account an administrator connected, and reads it back; another person, an administrator
+-- and Real Agent's staff read none of it, and their own reads give their own rows alone. A person keeps none for an
+-- account no administrator connected, and no agent keeps one. A deleted row reads as not connected. An account's keys
+-- are not deleted while a person's own sign-in to it is kept.
+create function okb_tests.suite_48_person_connector_secrets() returns void language plpgsql set search_path = pg_catalog, public, extensions, okb, okb_private, okb_storage, storage, auth, file_search, okb_tests as $person$
+declare h uuid:=gen_random_uuid(); p uuid:=gen_random_uuid(); q uuid:=gen_random_uuid(); b uuid:=gen_random_uuid(); g uuid:=gen_random_uuid();
+ got jsonb; msg text; sealed text:='YSBwZXJzb24ncyBtYWRlLXVwIFNsYWNrIHRva2Vu'; other text:='YW5vdGhlciBwZXJzb24ncyBtYWRlLXVwIHRva2Vu';
+begin
+ begin
+  insert into auth.users(id) values(h),(p),(q),(b),(g);
+  perform okb_tests.approve_fixture(null);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(h,h,'Person sign-in test administrator','human',h,'administrator',true);
+  perform okb_tests.approve_fixture(h);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(p,p,'Person sign-in test staff','human',p,'restricted',true),(q,q,'Person sign-in test colleague','human',q,'restricted',true),
+    (b,b,'Person sign-in test provider','human',b,'restricted',true),(g,g,'Person sign-in test agent','agent',h,'restricted',true);
+  perform okb_private.mark_provider(b,h);
+  perform set_config('okb.provisioning_actor','',true);
+  -- The administrator connects the workspace, as the connector setup card does.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform okb.okb_connector_secret_save('slack','pst-team','Ym90IHRva2VuIG1hZGUgdXA=','AAAAAAAAAAAAAAAA',null);
+  execute 'reset role';
+  -- The person keeps their own sign-in, and reads it back.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',p,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=okb.okb_person_connector_secret_set('Slack','PST-Team',sealed,'BBBBBBBBBBBBBBBB','Made-up Person');
+  if got->>'connected'<>'true' then execute 'reset role'; raise exception 'FAIL person sign-in: the person''s save gives %',got; end if;
+  got:=okb.okb_person_connector_secret_get('slack','pst-team');
+  if got->>'ciphertext'<>sealed or got->>'nonce'<>'BBBBBBBBBBBBBBBB' or got->>'identity'<>'Made-up Person' then
+   execute 'reset role'; raise exception 'FAIL person sign-in: the person reads back %',got; end if;
+  got:=okb.okb_person_connector_secret_get('slack');
+  if got->'accounts'<>jsonb_build_array(jsonb_build_object('account','pst-team','connected',true,'identity','Made-up Person','set_at',got->'accounts'->0->'set_at'))
+   or got::text like '%'||sealed||'%' then execute 'reset role'; raise exception 'FAIL person sign-in: the person''s list of accounts gives %',got; end if;
+  msg:=null;
+  begin perform okb.okb_person_connector_secret_set('slack','pst-none',sealed,'BBBBBBBBBBBBBBBB',null); exception when invalid_parameter_value then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is null or (select count(*) from okb_private.person_connector_secret where account='pst-none')>0 then
+   raise exception 'FAIL person sign-in: a person kept a sign-in for an account no administrator connected'; end if;
+  -- A colleague, the administrator and Real Agent's staff read none of it, and a colleague's own save is their own row.
+  foreach got in array array[to_jsonb(q),to_jsonb(h),to_jsonb(b)] loop
+   perform set_config('request.jwt.claims',jsonb_build_object('sub',got#>>'{}','role','authenticated')::text,true);
+   execute 'set local role authenticated';
+   if okb.okb_person_connector_secret_get('slack','pst-team') is not null
+    or (okb.okb_person_connector_secret_get('slack')->'accounts'->0->>'connected')<>'false' then
+    execute 'reset role'; raise exception 'FAIL person sign-in: % read another person''s sign-in',got; end if;
+   execute 'reset role';
+  end loop;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',q,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform okb.okb_person_connector_secret_set('slack','pst-team',other,'CCCCCCCCCCCCCCCC',null);
+  got:=okb.okb_person_connector_secret_get('slack','pst-team');
+  execute 'reset role';
+  if got->>'ciphertext'<>other or (select ciphertext from okb_private.person_connector_secret where account='pst-team' and actor_id=p)<>sealed then
+   raise exception 'FAIL person sign-in: a colleague''s save reached another person''s row: %',got; end if;
+  -- No agent keeps one.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',g,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  msg:=null;
+  begin perform okb.okb_person_connector_secret_set('slack','pst-team',sealed,'BBBBBBBBBBBBBBBB',null); exception when insufficient_privilege then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is null then raise exception 'FAIL person sign-in: an agent kept a sign-in of its own'; end if;
+  -- The person deletes theirs, and it reads as not connected; the colleague's stays.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',p,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=okb.okb_person_connector_secret_set('slack','pst-team',null,null,null);
+  if got->>'removed'<>'true' or okb.okb_person_connector_secret_get('slack','pst-team') is not null
+   or (okb.okb_person_connector_secret_get('slack')->'accounts'->0->>'connected')<>'false' then
+   execute 'reset role'; raise exception 'FAIL person sign-in: a deleted sign-in reads as %',got; end if;
+  execute 'reset role';
+  if (select count(*) from okb_private.person_connector_secret where account='pst-team')<>1 then
+   raise exception 'FAIL person sign-in: the person''s delete reached another person''s row'; end if;
+  -- An account's keys are not deleted while a person's own sign-in to it is kept, which would leave it live at the system.
+  msg:=null;
+  begin delete from okb_private.connector_secret where connector='slack' and account='pst-team'; exception when foreign_key_violation then msg:=sqlerrm; end;
+  if msg is null or (select count(*) from okb_private.person_connector_secret where account='pst-team')<>1 then
+   raise exception 'FAIL person sign-in: an account''s keys were deleted while a person''s own sign-in to it was kept'; end if;
+  raise notice 'ok - a person keeps and reads their own sign-in to a connected account alone, and a deleted one reads as not connected';
+  raise exception using errcode='PHT48',message='Rollback person sign-in fixtures';
+ exception when sqlstate 'PHT48' then null;
+ end;
+end $person$;
+
+-- Suite 49: a change approved from Slack. Upgrade 0023-slack-approvals. No client role reaches the approvals' tables, and
+-- only service_role runs the three steps slack-approve takes. A person asks another for an approval only from an
+-- approver who may approve the record, may read it and has connected their own Slack account where Real Agent's bot is
+-- added; each other approver is refused, naming why. An approval is sent once, and decided once, by its own approver
+-- alone, from the Slack account it was sent to. An approval nobody decided, one past its time, a rejected one and one
+-- for other arguments do not run, and an approved one runs once, for its requester alone. Each request, decision and
+-- use is in the audit log for the two people and administrators, and okb_find_approvals gives each person their own.
+create function okb_tests.suite_49_slack_approvals() returns void language plpgsql set search_path = pg_catalog, public, extensions, okb, okb_private, okb_storage, storage, auth, file_search, okb_tests as $approvals$
+declare h uuid:=gen_random_uuid(); h2 uuid:=gen_random_uuid(); r uuid:=gen_random_uuid(); q uuid:=gen_random_uuid(); s uuid:=gen_random_uuid();
+ f uuid; ap uuid; ap2 uuid; ap3 uuid; got jsonb; msg text; who uuid; t0 timestamptz:=clock_timestamp();
+ sealed text:='YSBtYWRlLXVwIHNlYWxlZCB0b2tlbg=='; sha text:=repeat('a',64); call jsonb;
+begin
+ begin
+  if exists(select 1 from pg_class where oid in ('okb_private.pending_approval'::regclass,'okb_private.approval_request'::regclass) and not relrowsecurity) then
+   raise exception 'FAIL approvals: a table has no row-level security'; end if;
+  if exists(select 1 from unnest(array['okb_private.pending_approval','okb_private.approval_request']) t
+    cross join unnest(array['anon','authenticated','service_role']) g where has_table_privilege(g,t,'SELECT,INSERT,UPDATE,DELETE')) then
+   raise exception 'FAIL approvals: a client role reaches an approvals table'; end if;
+  if has_function_privilege('authenticated','okb_private.decide_approval_for(uuid,uuid,text,text,text,timestamptz)','EXECUTE')
+   or has_function_privilege('authenticated','okb_private.approval_to_send(uuid,timestamptz)','EXECUTE')
+   or has_function_privilege('anon','okb.okb_request_approval(text,text,uuid,jsonb,text,jsonb,text)','EXECUTE')
+   or not has_function_privilege('service_role','okb_private.decide_approval_for(uuid,uuid,text,text,text,timestamptz)','EXECUTE') then
+   raise exception 'FAIL approvals: a person''s sign-in runs a step only slack-approve runs, or slack-approve cannot'; end if;
+  raise notice 'ok - no client role reaches the approvals'' tables, and only service_role runs slack-approve''s steps';
+
+  insert into auth.users(id,email) values(h,'approver@example.test'),(h2,'second.admin@example.test'),(r,'requester@example.test'),(q,'colleague@example.test');
+  perform okb_tests.approve_fixture(null);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(h,h,'Approvals test approver','human',h,'administrator',true);
+  perform okb_tests.approve_fixture(h);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(h2,h2,'Approvals test second administrator','human',h2,'administrator',true),(r,r,'Approvals test requester','human',r,'restricted',true),
+    (q,q,'Approvals test colleague','human',q,'restricted',true);
+  perform set_config('okb.provisioning_actor','',true);
+  insert into okb.scope(scope_id,code,display_name,description,created_by) values(s,'approvals_test','Approvals test scope','Rolled-back fixture',h);
+  -- The administrator grants the scope, connects the workspace, adds Real Agent's bot and connects their own Slack.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform pg_temp.raised(okb.okb_grant_permission(gen_random_uuid(),r,s,array['evidence'],null,array['read','create','edit'],null,'Approvals test'));
+  perform pg_temp.raised(okb.okb_grant_permission(gen_random_uuid(),q,s,array['evidence'],null,array['read'],null,'Approvals test'));
+  perform okb.okb_connector_secret_save('slack','apt-team',sealed,'AAAAAAAAAAAAAAAA',null);
+  perform okb.okb_connector_secret_save('slack-approvals','apt-team',sealed,'BBBBBBBBBBBBBBBB',null);
+  perform okb.okb_person_connector_secret_set('slack','apt-team',sealed,'CCCCCCCCCCCCCCCC',null);
+  execute 'reset role';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',q,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform okb.okb_person_connector_secret_set('slack','apt-team',sealed,'DDDDDDDDDDDDDDDD',null);
+  execute 'reset role';
+
+  -- The requester asks: each approver who may not approve is refused, naming why.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  f:=(pg_temp.raised(okb.okb_add_record('approvals_test','evidence','Approvals test evidence','Approvals test','{"summary":"Seen","standing":"stated"}'))->>'record_id')::uuid;
+  call:=jsonb_build_object('connector','slack','account','apt-team','action','post','input',jsonb_build_object('channel','C0EXAMPLE1','text','A made-up post'),
+   'record_id',f,'idempotency_key','approvals-test-1');
+  foreach got in array array[jsonb_build_object('e','colleague@example.test','w','apt-team','says','approved by an administrator'),
+   jsonb_build_object('e','second.admin@example.test','w','apt-team','says','has not connected their own Slack'),
+   jsonb_build_object('e','requester@example.test','w','apt-team','says','your own change'),
+   jsonb_build_object('e','nobody@example.test','w','apt-team','says','No enabled person'),
+   jsonb_build_object('e','approver@example.test','w','other-team','says','No administrator has connected')] loop
+   msg:=null;
+   begin perform okb.okb_request_approval(got->>'e',got->>'w',f,call,sha,'{"text":"A made-up post"}','Approvals test');
+   exception when others then msg:=sqlerrm; end;
+   if msg is null or position(got->>'says' in msg)=0 then execute 'reset role'; raise exception 'FAIL approvals: asking % gave %',got->>'e',msg; end if;
+  end loop;
+  got:=okb.okb_request_approval('Approver@Example.test','apt-team',f,call,sha,'{"text":"A made-up post"}','Approvals test');
+  ap:=(got->>'approval_id')::uuid;
+  if got->>'state'<>'pending' or (got->>'approver_id')::uuid<>h or (got->>'expires_at')::timestamptz<clock_timestamp()+interval '71 hours' then
+   execute 'reset role'; raise exception 'FAIL approvals: the request gives %',got; end if;
+  msg:=null;
+  begin perform okb.okb_use_approval(ap,sha); exception when insufficient_privilege then msg:=sqlerrm; end;
+  if msg is null or position('not approved' in msg)=0 then execute 'reset role'; raise exception 'FAIL approvals: an approval nobody decided ran: %',msg; end if;
+  msg:=null;
+  begin perform okb_private.decide_approval_for(ap,h,'approved','U0APPROVE1','T0APPROVE1',clock_timestamp()); exception when insufficient_privilege then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is null then raise exception 'FAIL approvals: a person''s sign-in decided an approval itself'; end if;
+  raise notice 'ok - an approval is asked only of another person who may approve it and has connected Slack, and waits until decided';
+
+  -- slack-approve's steps, as service_role: sent once, decided once, by the approver from the Slack account it was sent to.
+  perform set_config('request.jwt.claims','',true);
+  execute 'set local role service_role';
+  msg:=null;
+  begin perform okb_private.decide_approval_for(ap,h,'approved','U0APPROVE1','T0APPROVE1',t0); exception when insufficient_privilege then msg:=sqlerrm; end;
+  if msg is null or position('Slack account' in msg)=0 then execute 'reset role'; raise exception 'FAIL approvals: an approval not sent was decided: %',msg; end if;
+  got:=okb_private.approval_to_send(ap,t0+interval '1 second');
+  if got->'sign_in'->>'ciphertext'<>sealed or got->'sign_in'->>'nonce'<>'CCCCCCCCCCCCCCCC' or got->'bot'->>'nonce'<>'BBBBBBBBBBBBBBBB' then
+   execute 'reset role'; raise exception 'FAIL approvals: approval_to_send gives another sign-in than the approver''s own, or no bot: %',got; end if;
+  msg:=null;
+  begin perform okb_private.approval_to_send(ap,t0+interval '1 second'); exception when insufficient_privilege then msg:=sqlerrm; end;
+  if msg is null or position('used already' in msg)=0 then execute 'reset role'; raise exception 'FAIL approvals: a signed request was used twice: %',msg; end if;
+  perform okb_private.approval_sent_for(ap,'U0APPROVE1','T0APPROVE1','D0APPROVE1','1700000000.000100',t0+interval '2 seconds');
+  msg:=null;
+  begin perform okb_private.approval_sent_for(ap,'U0OTHER001','T0APPROVE1','D0APPROVE1','1700000000.000100',t0+interval '3 seconds'); exception when insufficient_privilege then msg:=sqlerrm; end;
+  if msg is null then execute 'reset role'; raise exception 'FAIL approvals: an approval was sent twice'; end if;
+  foreach got in array array[jsonb_build_object('a',r,'u','U0APPROVE1','says','not addressed to you'),
+   jsonb_build_object('a',h,'u','U0OTHER001','says','Slack account')] loop
+   msg:=null;
+   begin perform okb_private.decide_approval_for(ap,(got->>'a')::uuid,'approved',got->>'u','T0APPROVE1',clock_timestamp()); exception when insufficient_privilege then msg:=sqlerrm; end;
+   if msg is null or position(got->>'says' in msg)=0 then execute 'reset role'; raise exception 'FAIL approvals: % decided it: %',got,msg; end if;
+  end loop;
+  got:=okb_private.decide_approval_for(ap,h,'approved','U0APPROVE1','T0APPROVE1',t0+interval '4 seconds');
+  if got->>'state'<>'approved' or got->>'slack_channel'<>'D0APPROVE1' or got->'bot'->>'nonce'<>'BBBBBBBBBBBBBBBB' then
+   execute 'reset role'; raise exception 'FAIL approvals: the decision gives %',got; end if;
+  msg:=null;
+  begin perform okb_private.decide_approval_for(ap,h,'rejected','U0APPROVE1','T0APPROVE1',t0+interval '5 seconds'); exception when insufficient_privilege then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is null or position('decided already' in msg)=0 then raise exception 'FAIL approvals: an approval was decided twice: %',msg; end if;
+  raise notice 'ok - an approval is sent once and decided once, by its approver alone, from the Slack account it was sent to';
+
+  -- The requester runs it once, for the same arguments; nobody else runs it.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',q,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  msg:=null;
+  begin perform okb.okb_use_approval(ap,sha); exception when insufficient_privilege then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is null then raise exception 'FAIL approvals: a colleague ran another person''s approval'; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  msg:=null;
+  begin perform okb.okb_use_approval(ap,repeat('b',64)); exception when insufficient_privilege then msg:=sqlerrm; end;
+  if msg is null or position('differs' in msg)=0 then execute 'reset role'; raise exception 'FAIL approvals: other arguments ran: %',msg; end if;
+  got:=okb.okb_use_approval(ap,sha);
+  if got->>'used_at' is null or got->'call'<>call then execute 'reset role'; raise exception 'FAIL approvals: the use gives %',got; end if;
+  msg:=null;
+  begin perform okb.okb_use_approval(ap,sha); exception when insufficient_privilege then msg:=sqlerrm; end;
+  if msg is null or position('made already' in msg)=0 then execute 'reset role'; raise exception 'FAIL approvals: an approval ran twice: %',msg; end if;
+  -- One past its time, and one rejected, do not run.
+  ap2:=(okb.okb_request_approval('approver@example.test','apt-team',f,call,sha,'{"text":"A made-up post"}','Approvals test')->>'approval_id')::uuid;
+  ap3:=(okb.okb_request_approval('approver@example.test','apt-team',f,call,sha,'{"text":"A made-up post"}','Approvals test')->>'approval_id')::uuid;
+  execute 'reset role';
+  perform set_config('request.jwt.claims','',true);
+  execute 'set local role service_role';
+  perform okb_private.approval_to_send(ap2,t0+interval '6 seconds');
+  perform okb_private.approval_sent_for(ap2,'U0APPROVE1','T0APPROVE1','D0APPROVE1','1700000000.000200',t0+interval '7 seconds');
+  perform okb_private.approval_to_send(ap3,t0+interval '8 seconds');
+  perform okb_private.approval_sent_for(ap3,'U0APPROVE1','T0APPROVE1','D0APPROVE1','1700000000.000300',t0+interval '9 seconds');
+  perform okb_private.decide_approval_for(ap3,h,'rejected','U0APPROVE1','T0APPROVE1',t0+interval '10 seconds');
+  execute 'reset role';
+  update okb_private.pending_approval set expires_at=clock_timestamp()-interval '1 second' where approval_id=ap2;
+  perform set_config('request.jwt.claims','',true);
+  execute 'set local role service_role';
+  msg:=null;
+  begin perform okb_private.decide_approval_for(ap2,h,'approved','U0APPROVE1','T0APPROVE1',t0+interval '11 seconds'); exception when insufficient_privilege then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is null or position('expired' in msg)=0 then raise exception 'FAIL approvals: an approval past its time was decided: %',msg; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  foreach got in array array[jsonb_build_object('a',ap2,'says','expired'),jsonb_build_object('a',ap3,'says','rejected')] loop
+   msg:=null;
+   begin perform okb.okb_use_approval((got->>'a')::uuid,sha); exception when insufficient_privilege then msg:=sqlerrm; end;
+   if msg is null or position(got->>'says' in msg)=0 then execute 'reset role'; raise exception 'FAIL approvals: % ran: %',got,msg; end if;
+  end loop;
+  got:=okb.okb_find_approvals();
+  if jsonb_array_length(got->'asked')<>3 or jsonb_array_length(got->'to_approve')<>0
+   or (select string_agg(x->>'state',',' order by x->>'requested_at') from jsonb_array_elements(got->'asked') x)<>'approved,expired,rejected' then
+   execute 'reset role'; raise exception 'FAIL approvals: the requester finds %',got; end if;
+  execute 'reset role';
+  raise notice 'ok - an approved change runs once, for its requester and its own arguments alone; one nobody decided, one past its time and a rejected one do not';
+
+  -- The audit log and the lists, for the two people and administrators alone.
+  foreach who in array array[h,r,q] loop
+   perform set_config('request.jwt.claims',jsonb_build_object('sub',who,'role','authenticated')::text,true);
+   execute 'set local role authenticated';
+   got:=okb.okb_get_audit(t0-interval '1 minute',clock_timestamp()+interval '1 minute',null,100);
+   msg:=(select string_agg(x->>'event',',' order by x->>'event') from jsonb_array_elements(got->'items') x
+    where x->>'event' like 'approval\_%' and x->>'approval_id'=ap::text);
+   if who in (h,r) and msg is distinct from 'approval_approved,approval_requested,approval_used' then
+    execute 'reset role'; raise exception 'FAIL approvals: % reads the approval''s audit as %',okb_private.actor_name(who),msg; end if;
+   if who=q and msg is not null then execute 'reset role'; raise exception 'FAIL approvals: a colleague reads another''s approval in the audit log'; end if;
+   if who=h and (select x->>'actor_id' from jsonb_array_elements(got->'items') x where x->>'event'='approval_approved' and x->>'approval_id'=ap::text)<>h::text then
+    execute 'reset role'; raise exception 'FAIL approvals: the decision is not the approver''s in the audit log'; end if;
+   got:=okb.okb_find_approvals('rejected');
+   if (who=h and jsonb_array_length(got->'to_approve')<>1) or (who=q and (jsonb_array_length(got->'asked')<>0 or jsonb_array_length(got->'to_approve')<>0)) then
+    execute 'reset role'; raise exception 'FAIL approvals: % finds %',okb_private.actor_name(who),got; end if;
+   execute 'reset role';
+  end loop;
+  raise notice 'ok - each request, decision and use is in the audit log for the two people and administrators, and each person finds their own approvals';
+
+  -- An approver who loses the right to approve after the request decides nothing, and an approval they gave runs nothing.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h2,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform okb.okb_person_connector_secret_set('slack','apt-team',sealed,'EEEEEEEEEEEEEEEE',null);
+  execute 'reset role';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  ap2:=(okb.okb_request_approval('second.admin@example.test','apt-team',f,call,sha,'{"text":"A made-up post"}','Approvals test')->>'approval_id')::uuid;
+  ap3:=(okb.okb_request_approval('second.admin@example.test','apt-team',f,call,sha,'{"text":"A made-up post"}','Approvals test')->>'approval_id')::uuid;
+  execute 'reset role';
+  perform set_config('request.jwt.claims','',true);
+  execute 'set local role service_role';
+  perform okb_private.approval_to_send(ap2,t0+interval '20 seconds');
+  perform okb_private.approval_sent_for(ap2,'U0SECOND01','T0APPROVE1','D0SECOND01','1700000000.000400',t0+interval '21 seconds');
+  perform okb_private.approval_to_send(ap3,t0+interval '22 seconds');
+  perform okb_private.approval_sent_for(ap3,'U0SECOND01','T0APPROVE1','D0SECOND01','1700000000.000500',t0+interval '23 seconds');
+  perform okb_private.decide_approval_for(ap2,h2,'approved','U0SECOND01','T0APPROVE1',t0+interval '24 seconds');
+  execute 'reset role';
+  perform set_config('okb.provisioning_actor',h::text,true);
+  update okb.actor set authority_class='restricted' where actor_id=h2;
+  perform set_config('okb.provisioning_actor','',true);
+  execute 'set local role service_role';
+  msg:=null;
+  begin perform okb_private.decide_approval_for(ap3,h2,'approved','U0SECOND01','T0APPROVE1',t0+interval '25 seconds'); exception when insufficient_privilege then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is null or position('approved by an administrator' in msg)=0 or (select state from okb_private.pending_approval where approval_id=ap3)<>'pending' then
+   raise exception 'FAIL approvals: an approver who is no longer an administrator decided it: %',msg; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  msg:=null;
+  begin perform okb.okb_use_approval(ap2,sha); exception when insufficient_privilege then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is null or position('no longer holds' in msg)=0 or (select used_at from okb_private.pending_approval where approval_id=ap2) is not null then
+   raise exception 'FAIL approvals: a change ran on the approval of a person who may no longer approve it: %',msg; end if;
+  raise notice 'ok - an approver who has lost the right to approve decides nothing, and a change they approved before does not run';
+
+  -- In a private scope, only its owner approves, and an administrator who may not read it sees neither its title nor
+  -- the reason in the audit log.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform pg_temp.raised(okb.okb_add_scope('approvals_private','Approvals private scope','Rolled-back fixture','Approvals test',true,'Approvals test colleague'));
+  execute 'reset role';
+  s:=(select x.scope_id from okb.scope x where x.code='approvals_private');
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',q,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform pg_temp.raised(okb.okb_grant_permission(gen_random_uuid(),r,s,array['evidence'],null,
+   array['read','create','edit'],null,'Approvals test'));
+  execute 'reset role';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  who:=(pg_temp.raised(okb.okb_add_record('approvals_private','evidence','A private made-up title','Approvals test','{"summary":"Seen","standing":"stated"}'))->>'record_id')::uuid;
+  call:=jsonb_set(call,'{record_id}',to_jsonb(who::text));
+  msg:=null;
+  begin perform okb.okb_request_approval('approver@example.test','apt-team',who,call,sha,'{"text":"A made-up post"}','A private made-up reason');
+  exception when insufficient_privilege then msg:=sqlerrm; end;
+  if msg is null or position('approved by its owner' in msg)=0 then execute 'reset role'; raise exception 'FAIL approvals: an administrator was asked for a private scope''s approval: %',msg; end if;
+  ap2:=(okb.okb_request_approval('colleague@example.test','apt-team',who,call,sha,'{"text":"A made-up post"}','A private made-up reason')->>'approval_id')::uuid;
+  execute 'reset role';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=(select x from jsonb_array_elements(okb.okb_get_audit(t0-interval '1 minute',clock_timestamp()+interval '1 minute',null,100)->'items') x
+   where x->>'event'='approval_requested' and x->>'approval_id'=ap2::text);
+  execute 'reset role';
+  if got is null or got::text like '%private made-up%' then raise exception 'FAIL approvals: an administrator who may not read the record sees %',got; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  got:=(select x from jsonb_array_elements(okb.okb_get_audit(t0-interval '1 minute',clock_timestamp()+interval '1 minute',null,100)->'items') x
+   where x->>'event'='approval_requested' and x->>'approval_id'=ap2::text);
+  execute 'reset role';
+  if got->>'subject'<>'A private made-up title' or got->>'reason'<>'A private made-up reason' then raise exception 'FAIL approvals: the requester reads %',got; end if;
+  raise notice 'ok - a private scope''s change is approved by its owner, and the audit log keeps its title and reason from an administrator who may not read it';
+  raise exception using errcode='PHT49',message='Rollback approvals fixtures';
+ exception when sqlstate 'PHT49' then null;
+ end;
+end $approvals$;
+
 -- The parts the checks run in, in order. Each part's suites finish in under 45 seconds: inside the
 -- business analyst agent's statement_timeout, and inside the Supabase SQL Editor's limit, which is
 -- over 70 seconds. Suite 23 runs in a part with only suite 35: its saves take longer as OKB grows.
@@ -5087,7 +5941,7 @@ create function okb_tests.part_list() returns table(part int, suites text[]) lan
   (2,array['suite_06_history','suite_07_plan_boundary','suite_08_scoped_grants','suite_09_grant_expiry','suite_10_actor_history',
    'suite_11_provisioning','suite_12_grants','suite_13_files','suite_14_search','suite_15_record_deletion','suite_16_applications',
    'suite_17_own_record_and_paging','suite_18_audit','suite_19_reference','suite_21_find_records','suite_22_sign_ins']),
-  (3,array['suite_23_task_functions','suite_35_refusal_log','suite_41_logins']),
+  (3,array['suite_23_task_functions','suite_35_refusal_log','suite_41_logins','suite_44_connectors','suite_45_provider_actors','suite_46_maintenance_access','suite_47_master_data','suite_48_person_connector_secrets','suite_49_slack_approvals']),
   (4,array['suite_24_record_move','suite_25_scope_rename','suite_26_own_records','suite_27_scope_delete',
    'suite_28_advisors','suite_29_owners','suite_31_links_through_state','suite_33_permission_checks','suite_34_private_scopes','suite_36_access_templates',
    'suite_37_administration_and_plugin_scopes','suite_38_second_factor','suite_39_graph_reader','suite_40_private_sessions','suite_43_own_records_set'])
@@ -5161,4 +6015,4 @@ end $run$;
 
 revoke execute on all functions in schema okb_tests from public, anon, authenticated, service_role;
 
-comment on function okb_tests.run() is 'okb_tests 1.14.0';
+comment on function okb_tests.run() is 'okb_tests 1.19.0';

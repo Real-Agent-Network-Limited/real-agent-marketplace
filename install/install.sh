@@ -1,27 +1,31 @@
 #!/bin/bash
-# The first install of Real Agent on a Mac, in one command. It is in Real Agent's public marketplace, beside
-# install.ps1 for Windows.
+# The first install of Real Agent on a Mac, or on Ubuntu 22.04 or later or Debian 12 or later, in one command. It is
+# in Real Agent's public marketplace, beside install.ps1 for Windows.
 #
 #   bash install.sh <marketplace> --owner [--folder <folder>]
-#   bash install.sh <marketplace> --email <email> [okb setup's other options]
+#   bash install.sh <marketplace> --email <email> [real-agent setup's other options]
 #
 # <marketplace> is Real Agent's public marketplace, as `claude plugin marketplace add` takes it: a GitHub
 # owner/repo, a git or https address, or a folder. Real Agent gives it with this script.
 #
-# It installs Homebrew, then each program the okb plugin uses that is missing, with Homebrew, and Node.js 26 with
+# It installs Homebrew, then each program the knowledge-base plugin uses that is missing, with Homebrew, and Node.js 26 with
 # nodejs.org's installer. It prints one line for each: installed, already there, or failed with the command to run
-# by hand. It then adds the marketplace, or brings one already there up to date, installs the okb, real-agent and
-# business-analyst plugins from it, or updates each one already there, and runs
-# the okb plugin's `okb.mjs setup` with the options given. okb setup makes the person's folder, ~/real-agent unless
-# --folder names another, signs in as --email, and runs okb sync, which installs the firm's own release of its
+# by hand. On Linux it reads /etc/os-release and stops on any other distribution or an older release, then installs
+# the same programs with apt, Node.js 26 from nodejs.org's own Linux build, Claude Code's command-line tool with
+# Anthropic's installer and Google Chrome from Google's apt repository, never with Homebrew. whisper.cpp has no apt
+# package, so on Linux it is left to the person, with the line that says how. It then adds the marketplace, turns on
+# Claude Code's automatic updates for it, installs the knowledge-base, assistant and business-analyst plugins from it, and runs
+# the knowledge-base plugin's `real-agent.mjs setup` with the options given. real-agent setup makes the person's folder, ~/real-agent unless
+# --folder names another, signs in as --email, and runs real-agent sync, which installs the firm's own release of its
 # plugins in place of the public copy.
 #
-# --owner is the firm's owner's first run, before the firm has a Supabase project. okb setup --owner --folder-only makes the folder
+# --owner is the firm's owner's first run, before the firm has a Supabase project. real-agent setup --owner --folder-only makes the folder
 # and names the business analyst, business-analyst:business-analyst, as its agent, and neither signs in nor runs
-# okb sync. It ends: "Start a new Code session on <folder>, and type: Set up Real Agent".
+# real-agent sync. It ends: "Start a new Code session on <folder>, and type: Set up Real Agent".
 #
-# This script never asks for or keeps a password. okb setup's sign-in asks for the person's password at its own
-# prompt. Homebrew and Node.js's installer ask for the Mac's own password, with sudo, only when they install.
+# This script never asks for or keeps a password. real-agent setup's sign-in asks for the person's password at its own
+# prompt. Homebrew and Node.js's installer ask for the Mac's own password, with sudo, only when they install. On Linux,
+# apt and Node.js's install into /usr/local ask for the computer's own password, with sudo, only when they install.
 # A folder already signed in keeps its password: --new-password is left out for it.
 # Run it again to carry on from where it stopped: each step already done says so.
 # Each program's own output goes to the log, a new file for each run, $TMPDIR/okb-install-log.XXXXXX, that only this
@@ -31,12 +35,16 @@ set -u
 
 USAGE="Usage: bash install.sh <marketplace> --owner [--folder <folder>]
        bash install.sh <marketplace> --email <email> [--folder <folder>] [--url <project URL> --key <publishable key>] [--agent <plugin>:<agent>] [--new-password | --join]"
-if [ "$(uname -s)" != "Darwin" ]; then echo "install.sh is for macOS. On Windows, run install.ps1."; exit 2; fi
+case "$(uname -s)" in
+  Darwin) SYSTEM=macos ;;
+  Linux) SYSTEM=linux ;;
+  *) echo "install.sh is for macOS, Ubuntu and Debian. On Windows, run install.ps1."; exit 2 ;;
+esac
 MARKETPLACE="${1:-}"
 case "$MARKETPLACE" in ""|-*) echo "$USAGE"; exit 2 ;; esac
 shift
 
-# okb setup's options, with the folder it sets up. --email, or --owner with no other option, is checked here, before
+# real-agent setup's options, with the folder it sets up. --email, or --owner with no other option, is checked here, before
 # any install.
 args=() folder="" email="" owner=0
 while [ $# -gt 0 ]; do
@@ -57,17 +65,28 @@ case "$folder" in "~/"*) folder="$HOME/${folder#\~/}" ;; esac
 
 # The name of Real Agent's marketplace in Claude Code, which each plugin's id ends with.
 MARKETPLACE_NAME="real-agent"
-PLUGINS="okb real-agent business-analyst"
+PLUGINS="knowledge-base assistant business-analyst"
 
-# Each download, pinned, with its SHA-256. A test checks Node.js's line against the okb plugin's project.json.
+# Each download, pinned, with its SHA-256. A test checks Node.js's line against the knowledge-base plugin's project.json.
 HOMEBREW_URL="https://raw.githubusercontent.com/Homebrew/install/be041513824fd2666a0e93cf5c3b0ca3bb0eb4b6/install.sh"
 HOMEBREW_SHA256="5f333bbe53bc490e51e7ccb1df8779b3dd6ee73a1a7379efda216edb08ccb148"
 NODE_URL="https://nodejs.org/dist/v26.12.0/node-v26.12.0.pkg"
 NODE_SHA256="4a52bdf4a236145267143ce2cc8c058def3485a5901af055572d5f15d026cf77"
+# Node.js 26's own Linux builds, by the machine's architecture.
+NODE_LINUX_URL="https://nodejs.org/dist/v26.12.0/node-v26.12.0-linux"
+NODE_LINUX_X64_SHA256="fd47865ecd6391ebb431fc815e01b9135bf83ded5cf373247e9331e196b7aded"
+NODE_LINUX_ARM64_SHA256="fd6cc729fa4448c2ac27c3fca5606019ced63c65a15c152c8df03e0cbce7f4c5"
+# Anthropic's own installer for Claude Code's command-line tool. It alone is not pinned: it changes with each release
+# of Claude Code, and it checks the SHA-256 of what it downloads itself.
+CLAUDE_INSTALLER_URL="https://claude.ai/install.sh"
+# Google's key for its apt repository, and its fingerprint, as https://www.google.com/linuxrepositories/ gives it. The
+# key changes as Google adds signing subkeys, so its fingerprint is checked, not its SHA-256.
+CHROME_KEY_URL="https://dl.google.com/linux/linux_signing_key.pub"
+CHROME_KEY_FINGERPRINT="EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796"
 MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin"
 MODEL_SHA256="60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
 
-# whisper.cpp's model: Homebrew's copy, which the okb plugin finds itself, or else this script's own copy.
+# whisper.cpp's model: Homebrew's copy, which the knowledge-base plugin finds itself, or else this script's own copy.
 OWN_MODEL="$HOME/.local/share/okb/whisper/ggml-base.bin"
 TEMP_DIR="${TMPDIR:-/tmp}"; TEMP_DIR="${TEMP_DIR%/}"
 export HOMEBREW_NO_ENV_HINTS=1
@@ -82,7 +101,7 @@ chmod 700 "$STAGE"
 
 failed=""
 say() { echo "$1: $2"; }
-sha256() { shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'; }
+sha256() { { shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null; } | awk '{print $1}'; }
 
 # A plain file, not a link, with the checksum.
 verified() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sha256 "$1")" = "$2" ]; }
@@ -155,7 +174,7 @@ install_claude() { brew install --cask claude-code; }
 node26() { local n; for n in "$(command -v node)" /usr/local/bin/node; do [ -x "$n" ] && [ "$("$n" -v 2>/dev/null | cut -d. -f1)" = "v26" ] && { echo "$n"; return 0; }; done; return 1; }
 path_node26() { [ "$(node -v 2>/dev/null | cut -d. -f1)" = "v26" ]; }
 # Node.js 26 is there when a v26 node is on the PATH or where nodejs.org's installer puts it. A version manager's own
-# node may come first on the PATH, and okb setup runs with the v26 node found.
+# node may come first on the PATH, and real-agent setup runs with the v26 node found.
 have_node() { node26 >/dev/null; }
 install_node() {
   local f
@@ -184,9 +203,11 @@ have_ffmpeg() { command -v ffmpeg >/dev/null; }
 install_ffmpeg() { brew install ffmpeg; }
 have_magick() { command -v magick >/dev/null; }
 install_magick() { brew install imagemagick; }
+# Debian's and Ubuntu's ImageMagick 6 has convert and no magick, which the knowledge-base plugin also uses.
+have_magick_linux() { command -v magick >/dev/null || command -v convert >/dev/null; }
 have_whisper() { command -v whisper-cli >/dev/null; }
 install_whisper() { brew install whisper-cpp; }
-# The model the okb plugin uses: Homebrew's, where the plugin looks, or this script's own copy.
+# The model the knowledge-base plugin uses: Homebrew's, where the plugin looks, or this script's own copy.
 model() {
   local m
   for m in "$(brew --prefix 2>/dev/null)/share/whisper-cpp/ggml-base.bin" "$OWN_MODEL"; do
@@ -197,42 +218,172 @@ model() {
 have_model() { model >/dev/null; }
 install_model() { fetch "$MODEL_URL" "$OWN_MODEL" "$MODEL_SHA256"; }
 
+# Linux: Ubuntu 22.04 or later, or Debian 12 or later, the releases Anthropic's Claude desktop app supports, on x64 or
+# arm64. OS_RELEASE stands in for /etc/os-release in the tests.
+OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
+LINUX_NEEDS="Real Agent needs Ubuntu 22.04 or later, or Debian 12 or later"
+os_field() { sed -n "s/^$1=//p" "$OS_RELEASE" 2>/dev/null | head -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"; }
+# The first version, digits with at most one dot, is older than the second.
+older() {
+  local a1="${1%%.*}" b1="${2%%.*}" a2 b2
+  a2="${1#"$a1"}"; a2="${a2#.}"; a2="${a2:-0}"
+  b2="${2#"$b1"}"; b2="${b2#.}"; b2="${b2:-0}"
+  [ "$a1" -lt "$b1" ] || { [ "$a1" -eq "$b1" ] && [ "$a2" -lt "$b2" ]; }
+}
+# A member of staff, who needs only Claude Code's command-line tool, may also use a distribution built on Ubuntu or
+# Debian, which ID_LIKE names; its own release numbers are not checked. The owner, who sets up from the desktop app,
+# may not.
+linux_release() {
+  local id version name oldest label
+  id="$(os_field ID)"; version="$(os_field VERSION_ID)"; name="$(os_field PRETTY_NAME)"
+  if [ "${owner:-0}" != 1 ] && [ -n "$id" ] && [ "$id" != ubuntu ] && [ "$id" != debian ]; then
+    case " $(os_field ID_LIKE) " in *" ubuntu "* | *" debian "*) linux_machine; return 0 ;; esac
+  fi
+  case "$id" in
+    ubuntu) oldest="22.04"; label="Ubuntu" ;;
+    debian) oldest="12"; label="Debian" ;;
+    "") echo "install.sh could not read this computer's Linux release from $OS_RELEASE. $LINUX_NEEDS. Check yours with cat /etc/os-release, then run this line again."; exit 1 ;;
+    *) echo "This computer runs ${name:-$id}, and $LINUX_NEEDS, as Anthropic's Claude desktop app does. For another distribution, email support@realagent.network."; exit 1 ;;
+  esac
+  case "$version" in
+    [0-9]* ) case "$version" in *[!0-9.]* | *.*.* ) version="" ;; esac ;;
+    * ) version="" ;;
+  esac
+  if [ -z "$version" ]; then
+    echo "install.sh could not read this computer's $label release from $OS_RELEASE. $LINUX_NEEDS. Check yours with cat /etc/os-release, then run this line again."; exit 1
+  fi
+  if older "$version" "$oldest"; then
+    echo "This computer runs $label $version, and $LINUX_NEEDS. Upgrade $label, then run this line again."; exit 1
+  fi
+  linux_machine
+}
+linux_machine() {
+  case "$(uname -m)" in
+    x86_64 | aarch64 | arm64) ;;
+    *) echo "This computer is $(uname -m), and Real Agent needs an x64 or arm64 computer, as Anthropic's Claude desktop app does."; exit 1 ;;
+  esac
+}
+
+# apt, which asks for the computer's own password once, and reads its lists once a run.
+APT_READY=0
+apt_install() {
+  if [ "$APT_READY" = 0 ]; then
+    sudo -v -p "Your computer's password, to install with apt: " || return 1
+    sudo apt-get update || return 1
+    APT_READY=1
+  fi
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
+}
+have_claude_linux() { command -v claude >/dev/null; }
+install_claude_linux() {
+  local d; d="$(mktemp -d "$STAGE/download.XXXXXX")" || return 1
+  curl -fsSL --retry 3 -o "$d/install.sh" "$CLAUDE_INSTALLER_URL" || return 1
+  bash "$d/install.sh"
+}
+install_node_linux() {
+  local f sum arch
+  if ! node26 >/dev/null; then
+    case "$(uname -m)" in
+      x86_64) arch=x64; sum="$NODE_LINUX_X64_SHA256" ;;
+      *) arch=arm64; sum="$NODE_LINUX_ARM64_SHA256" ;;
+    esac
+    command -v xz >/dev/null || apt_install xz-utils || return 1
+    f="$(stage "$NODE_LINUX_URL-$arch.tar.xz" "node-v26.12.0-linux-$arch.tar.xz" "$sum")" || return 1
+    sudo -v -p "Your computer's password, to install Node.js 26: " || return 1
+    verified "$f" "$sum" || { echo "The Node.js download changed after its check, and was not installed."; return 1; }
+    # Unpacked in the private download folder, then its four folders copied into /usr/local, owned by root.
+    tar -xJf "$f" -C "$(dirname "$f")" || return 1
+    local unpacked; unpacked="$(dirname "$f")/node-v26.12.0-linux-$arch"
+    sudo cp -R "$unpacked/bin" "$unpacked/include" "$unpacked/lib" "$unpacked/share" /usr/local/ || return 1
+  fi
+  hash -r
+}
+install_git_linux() { apt_install git; }
+install_python_linux() { apt_install python3; }
+install_poppler_linux() { apt_install poppler-utils; }
+install_tesseract_linux() { apt_install tesseract-ocr; }
+install_ffmpeg_linux() { apt_install ffmpeg; }
+# Ubuntu 22.04 has no libheif-plugin-libde265, which reads iPhone photos on newer releases, so it is added where apt has it.
+install_magick_linux() { apt_install imagemagick && { apt_install libheif-plugin-libde265 || true; }; }
+have_git_linux() { command -v git >/dev/null && git --version >/dev/null 2>&1; }
+have_python_linux() { command -v python3 >/dev/null && python3 -c "import sys; sys.exit(sys.version_info[0] != 3)" 2>/dev/null; }
+have_chrome_linux() { command -v google-chrome >/dev/null || command -v google-chrome-stable >/dev/null; }
+# Google's apt repository, signed by its key, so Chrome updates with the computer's other programs. Chrome's own package
+# then keeps the repository's list.
+# The primary keys' fingerprints in a key file, one a line.
+key_fingerprints() { gpg --show-keys --with-colons "$1" 2>/dev/null | awk -F: '$1 == "pub" { want = 1; next } $1 == "fpr" && want { print $10; want = 0 }'; }
+install_chrome_linux() {
+  local d; d="$(mktemp -d "$STAGE/download.XXXXXX")" || return 1
+  curl -fsSL --retry 3 -o "$d/google.asc" "$CHROME_KEY_URL" || return 1
+  command -v gpg >/dev/null || apt_install gnupg || return 1
+  if [ "$(key_fingerprints "$d/google.asc")" != "$CHROME_KEY_FINGERPRINT" ]; then
+    echo "Google's signing key is not the one Google publishes, and was not installed."; return 1
+  fi
+  sudo -v -p "Your computer's password, to install Google Chrome: " || return 1
+  sudo install -D -m 644 "$d/google.asc" /etc/apt/keyrings/google-chrome.asc || return 1
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/google-chrome.asc] https://dl.google.com/linux/chrome/deb/ stable main" | sudo tee /etc/apt/sources.list.d/google-chrome.list >/dev/null || return 1
+  APT_READY=0
+  apt_install google-chrome-stable
+}
+
 # Real Agent needs macOS 15 or later: Homebrew ships a ready-built Poppler only from macOS 15, and on an older Mac
 # builds it from source, which takes hours and often fails. Nothing is installed on an older Mac, or on one whose
 # version sw_vers does not give.
-OLDEST_MACOS="${OLDEST_MACOS:-15}"
-macos="$(sw_vers -productVersion 2>/dev/null)"
-case "${macos%%.*}" in
-  '' | *[!0-9]*)
-    echo "install.sh could not read this Mac's macOS version with sw_vers. Check that this Mac runs macOS $OLDEST_MACOS or later, in the Apple menu, About This Mac, then run this line again."
-    exit 1 ;;
-esac
-if [ "${macos%%.*}" -lt "$OLDEST_MACOS" ]; then
-  echo "Real Agent needs macOS $OLDEST_MACOS or later, and this Mac has macOS $macos. Update macOS in System Settings, General, Software Update, then run this line again."
-  exit 1
+if [ "$SYSTEM" = macos ]; then
+  OLDEST_MACOS="${OLDEST_MACOS:-15}"
+  macos="$(sw_vers -productVersion 2>/dev/null)"
+  case "${macos%%.*}" in
+    '' | *[!0-9]*)
+      echo "install.sh could not read this Mac's macOS version with sw_vers. Check that this Mac runs macOS $OLDEST_MACOS or later, in the Apple menu, About This Mac, then run this line again."
+      exit 1 ;;
+  esac
+  if [ "${macos%%.*}" -lt "$OLDEST_MACOS" ]; then
+    echo "Real Agent needs macOS $OLDEST_MACOS or later, and this Mac has macOS $macos. Update macOS in System Settings, General, Software Update, then run this line again."
+    exit 1
+  fi
+  if ! tools; then
+    echo "Your Mac will now ask to install Apple's command line developer tools. Click Install, then Agree. This waits until they are installed, which can take 5 to 15 minutes."
+  fi
+  if ! program "Apple's command line developer tools" tools install_tools "xcode-select --install"; then
+    echo "Git and Python come with Apple's command line developer tools. Install them, then run this again. The log is $LOG."
+    exit 1
+  fi
+  if ! program "Homebrew" have_brew install_brew '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'; then
+    echo "Each other program is installed with Homebrew. Install it, then run this again. The log is $LOG."
+    exit 1
+  fi
+  program "Claude Code's command-line tool" have_claude install_claude "brew install --cask claude-code"
+  program "Node.js 26" have_node install_node "cd \"\$(mktemp -d)\" && curl -fsSLO $NODE_URL && sudo installer -pkg node-v26.12.0.pkg -target /"
+  program "Git" have_git install_git "brew install git"
+  program "Python 3" have_python install_python "brew install python"
+  program "Google Chrome" have_chrome install_chrome "brew install --cask google-chrome"
+  program "Poppler" have_poppler install_poppler "brew install poppler"
+  program "Tesseract" have_tesseract install_tesseract "brew install tesseract"
+  program "FFmpeg" have_ffmpeg install_ffmpeg "brew install ffmpeg"
+  program "ImageMagick" have_magick install_magick "brew install imagemagick"
+  program "whisper.cpp" have_whisper install_whisper "brew install whisper-cpp"
+  program "whisper.cpp's model" have_model install_model "mkdir -p \"$(dirname "$OWN_MODEL")\" && curl -fL -o \"$OWN_MODEL\" $MODEL_URL"
+else
+  linux_release
+  # Anthropic's installer puts claude in ~/.local/bin.
+  case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
+  if ! command -v curl >/dev/null; then
+    echo "install.sh downloads with curl. Install it with sudo apt install curl, then run this line again."
+    exit 1
+  fi
+  echo "Each program missing is installed with apt, which asks for your computer's password."
+  program "Claude Code's command-line tool" have_claude_linux install_claude_linux "curl -fsSL $CLAUDE_INSTALLER_URL | bash"
+  program "Node.js 26" have_node install_node_linux "cd \"\$(mktemp -d)\" && curl -fsSLO $NODE_LINUX_URL-x64.tar.xz && sudo tar -xJf node-v26.12.0-linux-x64.tar.xz -C /usr/local --strip-components=1, with arm64 in place of x64 on an arm64 computer"
+  program "Git" have_git_linux install_git_linux "sudo apt install git"
+  program "Python 3" have_python_linux install_python_linux "sudo apt install python3"
+  program "Google Chrome" have_chrome_linux install_chrome_linux "Google Chrome's .deb from https://www.google.com/chrome, then sudo apt install with its path"
+  program "Poppler" have_poppler install_poppler_linux "sudo apt install poppler-utils"
+  program "Tesseract" have_tesseract install_tesseract_linux "sudo apt install tesseract-ocr"
+  program "FFmpeg" have_ffmpeg install_ffmpeg_linux "sudo apt install ffmpeg"
+  program "ImageMagick" have_magick_linux install_magick_linux "sudo apt install imagemagick libheif-plugin-libde265"
+  if have_whisper; then say "whisper.cpp" "already there"; else say "whisper.cpp" "not installed, as it has no apt package. To read recordings, build it from https://github.com/ggml-org/whisper.cpp and set its whisper-cli as whisper_cli in the knowledge-base plugin's settings"; fi
+  program "whisper.cpp's model" have_model install_model "mkdir -p \"$(dirname "$OWN_MODEL")\" && curl -fL -o \"$OWN_MODEL\" $MODEL_URL"
 fi
-if ! tools; then
-  echo "Your Mac will now ask to install Apple's command line developer tools. Click Install, then Agree. This waits until they are installed, which can take 5 to 15 minutes."
-fi
-if ! program "Apple's command line developer tools" tools install_tools "xcode-select --install"; then
-  echo "Git and Python come with Apple's command line developer tools. Install them, then run this again. The log is $LOG."
-  exit 1
-fi
-if ! program "Homebrew" have_brew install_brew '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'; then
-  echo "Each other program is installed with Homebrew. Install it, then run this again. The log is $LOG."
-  exit 1
-fi
-program "Claude Code's command-line tool" have_claude install_claude "brew install --cask claude-code"
-program "Node.js 26" have_node install_node "cd \"\$(mktemp -d)\" && curl -fsSLO $NODE_URL && sudo installer -pkg node-v26.12.0.pkg -target /"
-program "Git" have_git install_git "brew install git"
-program "Python 3" have_python install_python "brew install python"
-program "Google Chrome" have_chrome install_chrome "brew install --cask google-chrome"
-program "Poppler" have_poppler install_poppler "brew install poppler"
-program "Tesseract" have_tesseract install_tesseract "brew install tesseract"
-program "FFmpeg" have_ffmpeg install_ffmpeg "brew install ffmpeg"
-program "ImageMagick" have_magick install_magick "brew install imagemagick"
-program "whisper.cpp" have_whisper install_whisper "brew install whisper-cpp"
-program "whisper.cpp's model" have_model install_model "mkdir -p \"$(dirname "$OWN_MODEL")\" && curl -fL -o \"$OWN_MODEL\" $MODEL_URL"
 
 case "$failed" in *"|Claude Code's command-line tool"*|*"|Node.js 26"*|*"|Git"*)
   echo "The first install needs Claude Code's command-line tool, Node.js 26 and Git. Install each that failed, then run this again. The log is $LOG."
@@ -264,7 +415,22 @@ elif ! program "Real Agent's marketplace" have_marketplace add_marketplace "clau
   exit 1
 fi
 
-# Each plugin installed from the marketplace. Where the okb plugin cannot find whisper.cpp's model itself, its settings
+# Claude Code updates a third-party marketplace's plugins in the background only with autoUpdate on the marketplace's
+# extraKnownMarketplaces entry in its settings.json, in CLAUDE_CONFIG_DIR or ~/.claude. AUTO_UPDATE_JS sets it, with
+# the source the marketplace was added from, and keeps every other setting. It prints on, already or unreadable, and
+# leaves a settings.json that is not a readable JSON object as it is. install.ps1, the steps page and setup run the
+# same script, which holds no quote character, so it passes unchanged through bash and Windows PowerShell.
+AUTO_UPDATE_JS='const fs=require(`fs`),p=require(`path`),d=process.env.CLAUDE_CONFIG_DIR||p.join(require(`os`).homedir(),`.claude`),f=p.join(d,`settings.json`),r=x=>fs.existsSync(x)?JSON.parse(fs.readFileSync(x,`utf8`)):{};let s,k;try{s=r(f)}catch{}if(!s||typeof s!==`object`||Array.isArray(s)){console.log(`unreadable`);process.exit(1)}try{k=r(p.join(d,`plugins`,`known_marketplaces.json`))[`real-agent`]}catch{}const m=s.extraKnownMarketplaces??={};if(m[`real-agent`]?.autoUpdate===true){console.log(`already`);process.exit(0)}m[`real-agent`]={source:k?.source??{source:`github`,repo:`Real-Agent-Network-Limited/real-agent-marketplace`},...m[`real-agent`],autoUpdate:true};fs.mkdirSync(d,{recursive:true});fs.writeFileSync(f,JSON.stringify(s,null,2)+`\n`);console.log(`on`)'
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+auto_update() { "$NODE" -e "$AUTO_UPDATE_JS"; }
+case "$(auto_update 2>>"$LOG")" in
+  on) say "Automatic updates for Real Agent's plugins" "turned on" ;;
+  already) say "Automatic updates for Real Agent's plugins" "already on" ;;
+  unreadable) say "Automatic updates for Real Agent's plugins" "not turned on, as $CLAUDE_DIR/settings.json is not readable JSON, so it is left as it is. Fix it, then run this again" ;;
+  *) say "Automatic updates for Real Agent's plugins" "not turned on. The log is $LOG" ;;
+esac
+
+# Each plugin installed from the marketplace. Where the knowledge-base plugin cannot find whisper.cpp's model itself, its settings
 # name this script's copy.
 installed() {
   claude plugin list --json 2>>"$LOG" | "$NODE" -e '
@@ -275,7 +441,7 @@ installed() {
 config=()
 if have_whisper && [ "$(model)" = "$OWN_MODEL" ]; then
   config=(--config "whisper_cli=$(command -v whisper-cli)" --config "whisper_model=$OWN_MODEL")
-  claude plugin install "okb@$MARKETPLACE_NAME" "${config[@]}" >>"$LOG" 2>&1
+  claude plugin install "knowledge-base@$MARKETPLACE_NAME" "${config[@]}" >>"$LOG" 2>&1
 fi
 for plugin in $PLUGINS; do
   # A plugin already there is updated from the marketplace.
@@ -296,9 +462,9 @@ case "$failed" in *"|The "*" plugin"*)
   exit 1 ;;
 esac
 
-OKB="$(marketplace_folder)/plugins/okb/cli/okb.mjs"
+OKB="$(marketplace_folder)/plugins/knowledge-base/cli/real-agent.mjs"
 if [ ! -f "$OKB" ]; then
-  echo "Real Agent's marketplace holds no okb.mjs at $OKB. Check its address with Real Agent. The log is $LOG."
+  echo "Real Agent's marketplace holds no real-agent.mjs at $OKB. Check its address with Real Agent. The log is $LOG."
   exit 1
 fi
 
@@ -311,10 +477,10 @@ for a in ${args[@]+"${args[@]}"}; do
     setup+=("$a")
   fi
 done
-# The owner's folder alone: the business analyst gives the owner okb setup --owner, which sets Real Agent up, once the
+# The owner's folder alone: the business analyst gives the owner real-agent setup --owner, which sets Real Agent up, once the
 # owner has a Supabase account.
 if [ "$owner" = 1 ]; then setup+=("--folder-only"); fi
-echo "Setting up your folder with okb setup."
+echo "Setting up your folder with real-agent setup."
 # exec ends this shell without its exit trap, so the download folder goes first.
 cleanup; STAGE=""; trap - EXIT
 exec "$NODE" "$OKB" setup --folder "$folder" ${setup[@]+"${setup[@]}"}

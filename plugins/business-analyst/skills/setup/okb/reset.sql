@@ -2,7 +2,8 @@
 -- Run as postgres, through okb-setup or the SQL Editor. It refuses, and changes nothing, once OKB holds a record or
 -- a file in a scope's bucket: from then on the project holds the firm's work, and only Real Agent's staff decide.
 -- It removes OKB's and file search's schemas with everything in them, their four roles, the empty buckets of OKB's
--- scopes, file search's schedule and its two secrets, and the Data API's okb schema. The Auth users an earlier
+-- scopes, file search's schedule and its two secrets, the master lists' schedule and their empty schema, and the Data
+-- API's okb schema. The Auth users an earlier
 -- attempt made stay: the owner's first sign-in gives the owner's a new password. The okb_setup schema and the
 -- okb-setup hosted function stay, for the build that follows. One transaction: a failure keeps nothing.
 do $$
@@ -31,7 +32,7 @@ begin
  perform pg_notify('pgrst', 'reload config');
 
  if to_regnamespace('cron') is not null and exists(select 1 from pg_proc where proname = 'unschedule' and pronamespace = 'cron'::regnamespace) then
-  for r in execute 'select jobname from cron.job where jobname in (''file-search-work'', ''graph-reader'')' loop
+  for r in execute 'select jobname from cron.job where jobname in (''file-search-work'', ''graph-reader'', ''master-loads-due'')' loop
    perform cron.unschedule(r.jobname);
   end loop;
  end if;
@@ -41,7 +42,7 @@ begin
 
  -- Each schema with everything in it, and what depends on it elsewhere: OKB's and file search's triggers and policies
  -- on storage.objects, and the foreign key to auth.users.
- drop schema if exists okb_tests, file_search, okb_task, okb_storage, okb, okb_private cascade;
+ drop schema if exists okb_tests, file_search, okb_task, okb_storage, okb_master, okb, okb_private cascade;
 
  for r in select rolname from pg_roles where rolname in ('okb_owner', 'okb_identity', 'okb_writer', 'okb_reader') loop
   execute format('drop owned by %I cascade', r.rolname);

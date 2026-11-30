@@ -1,26 +1,34 @@
 ---
 name: setup
-description: Use when a firm's owner types "Set up Real Agent" or "Set up OKB", or asks how setup stands. The business analyst takes the owner through making a Supabase account, then gives them one command, okb setup --owner. The command builds the firm's Real Agent knowledge base, OKB, in their Supabase project, with file search. It signs the owner in, checks it all works and makes the settings of Real Agent's connector. It runs in one of three modes: human only, AI guided or human directed.
+description: Use on /business-analyst:setup, when a firm's owner types "Set up Real Agent", "Set up OKB" or done after setup's sign-in, or asks how setup stands. When Claude in Chrome answers, the business analyst sets Real Agent up from its setup page in the owner's Chrome. The owner signs in to Supabase, approves Real Agent's apps and types their password there. Otherwise it gives the owner one command, real-agent setup --owner, which builds the firm's knowledge base, OKB, in their Supabase project. It runs in one of three modes: human only, AI guided or human directed.
 ---
 
 # Real Agent setup
 
-The owner starts this skill by typing "Set up Real Agent". The older phrase, "Set up OKB", starts it too. It is done once per firm, before the first interview about a workflow.
+The owner starts this skill by typing "Set up Real Agent". The older phrase, "Set up OKB", starts it too, and so does `/business-analyst:setup`, the first message of every session Real Agent starts for setup. It is done once per firm, before the first interview about a workflow.
 
-The **owner** owns the firm's Supabase account and becomes the first administrator. Supabase asks a person for three things: creating the account, making an access token, and choosing their own password. The business analyst, `business-analyst:business-analyst`, guides the owner through the account. Then it gives them one command, the setup command, which does every other step on the owner's computer. It never needs the Supabase command-line tool.
+The **owner** owns the firm's Supabase account and becomes the first administrator. The business analyst, `business-analyst:business-analyst`, sets Real Agent up one of two ways:
 
-The business analyst never holds the Supabase connector or `Bash`. The okb plugin's hook refuses both to it, before, during and after setup. The setup command reaches Supabase through its Management API, with the access token the owner pastes at its own hidden prompt.
+- **From the website**, when Claude in Chrome answers in the session. The business analyst opens Real Agent's setup page in the owner's own Chrome. It fills in the details the owner approves, and follows each step as the page runs it. The owner signs in to Supabase or makes an account, approves Real Agent's two apps there, and types their password. The section "From the website" gives its steps.
+- **With the setup command**, otherwise. Supabase asks the owner to create the account, make an access token and choose their password. The business analyst guides the owner through the account, then gives them one command. The setup command does every other step on the owner's computer. Sections 1 to 4 give its steps.
 
-The business analyst never sees, asks for or types a password, a secret key or a token. The owner pastes the token and types their password into the command's own prompts. The command sends them to Supabase alone.
+Neither way needs the Supabase command-line tool.
 
-The setup files are in the `okb` folder beside this skill: on macOS, `~/.claude/plugins/marketplaces/real-agent/plugins/business-analyst/skills/setup/okb/`, and on Windows, `$env:USERPROFILE\.claude\plugins\marketplaces\real-agent\plugins\business-analyst\skills\setup\okb\`. The setup command runs them. In this skill, `<okb>` stands for that folder, and `<folder>` for the setup folder, the session's own folder.
+The business analyst never holds the Supabase connector or `Bash`. The knowledge-base plugin's hook refuses both to it, before, during and after setup. The setup command reaches Supabase through its Management API, with the access token the owner pastes at its own hidden prompt.
 
-- `build.mjs` approves the setup files, sends them to the project, and lists each hosted function's files.
-- `functions/okb-setup/` runs each approved setup file in the project, and makes the owner's sign-in. `functions/okb-setup/real-agent.ts` holds Real Agent's staff, the address their codes are sent to, and Real Agent's support address.
-- `functions/okb-invite/` stays deployed after setup. The business analyst adds each later person with one call to it, for an administrator, which makes their actor and a one-time invitation code.
-- `functions/okb-join/` stays deployed too, with JWT verification off. A person spends their code there, and chooses their own password.
-- `functions/password-reset/` stays deployed too. It gives an administrator a reset code for a person who has lost their password. The person sets a new password with it on Real Agent's sign-in page.
-- `functions/okb-upgrade/` stays deployed too. Real Agent's own actor applies each new upgrade there, signed by Real Agent, so the owner never invites Real Agent into their Supabase organisation.
+The business analyst never sees, asks for or types a password, a secret key, a setup key or a token. The owner pastes the token, types the setup key Real Agent sent them and types their password into the command's own prompts. The command sends the token and the password to Supabase alone, and the setup key to Real Agent's connector alone.
+
+The setup files are in the `okb` folder beside this skill: on macOS and Linux, `~/.claude/plugins/marketplaces/real-agent/plugins/business-analyst/skills/setup/okb/`, and on Windows, `$env:USERPROFILE\.claude\plugins\marketplaces\real-agent\plugins\business-analyst\skills\setup\okb\`. The setup command runs them. In this skill, `<okb>` stands for that folder, and `<folder>` for the setup folder, the session's own folder.
+
+- `build.mjs` approves the setup files, sends them to the project, and names each hosted function with its JWT setting.
+- Real Agent's hosted functions are not in this folder. Real Agent's connector serves them. The setup command fetches them with the one-time setup key Real Agent sends the owner, and deploys them in the project. `real-agent redeploy` fetches them with an administrator's own sign-in.
+- `okb-setup` runs each approved setup file in the project, and makes the owner's sign-in. It holds Real Agent's staff and the address their codes are sent to.
+- `okb-invite` stays deployed after setup. The business analyst adds each later person with one call to it, for an administrator, which makes their actor and a one-time invitation code.
+- `okb-join` stays deployed too, with JWT verification off. A person spends their code there, and chooses their own password.
+- `password-reset` stays deployed too. It gives an administrator a reset code for a person who has lost their password. The person sets a new password with it on Real Agent's sign-in page.
+- `okb-upgrade` stays deployed too. Real Agent's own actor applies each new upgrade there, signed by Real Agent, so the owner never invites Real Agent into their Supabase organisation.
+- `login-open` stays deployed too. The Login card opens a shared login there, with a request Real Agent's connector signs, as no person's sign-in alone opens one.
+- `slack-approve` stays deployed too, with JWT verification off. A click in Slack comes with no one's sign-in. So an approval given there is recorded on Real Agent's connector's signature alone.
 - `setup.sql`, `file-search.sql`, `file-search-scopes.sql` and `schedule.sql` build OKB and file search. `first-administrator.sql` makes the administrator, the six scopes, Real Agent's actors with their invitation codes, and the open tasks setup leaves.
 - `state.sql` reads where a project stands, `reset.sql` takes an unfinished attempt off, `data-api.sql` exposes the `okb` schema, and `health.sql` is the health check.
 - `bootstrap.sql` holds the same steps for a person to run by hand, and each later person's grants.
@@ -30,19 +38,36 @@ The setup files are in the `okb` folder beside this skill: on macOS, `~/.claude/
 
 The owner chooses the mode. AI guided is the default.
 
-- **AI guided:** the owner types "Set up Real Agent". The business analyst follows its lines below: the account step when it is needed, then the setup command. It asks nothing more.
-- **Human directed:** the owner tells the business analyst what to do, step by step. It gives the same setup command for the build. A refusal from Supabase, OKB or the command still stands.
-- **Human only:** the owner follows the Person lines below, in the Supabase dashboard and a terminal, with `bootstrap.sql`, without the business analyst.
+- **AI guided:** the owner types "Set up Real Agent". When Claude in Chrome answers, the business analyst takes the website way, as "From the website" says. Otherwise it gives the account step when needed, then the setup command. It asks nothing more than each way's steps ask.
+- **Human directed:** the owner tells the business analyst what to do, step by step, and which way. It follows the same steps of the way they choose. A refusal from Supabase, OKB, the page, the knowledge-base plugin's hook or the command still stands.
+- **Human only:** the owner sets Real Agent up at `https://mcp.realagent.network/start` themselves, as the guide "Set Real Agent up from the website" says. Or they follow the Person lines below, in the Supabase dashboard and a terminal, with `bootstrap.sql`, without the business analyst.
 
 Each step gives a **Person** line and a **Business analyst agent** line. Nothing replaces the rule that the business analyst handles no password, secret key or token.
+
+The business analyst asks each question in setup as the knowledge-base records skill's "Asking the person" says. A question with two answers, such as Yes and No, is two buttons, with the desktop app's `mcp__ccd_turn__wrap_up`. Without it, the two answers are `AskUserQuestion`'s options, and without either, the question is the reply's last line. A question with more answers, or none, such as a project's name, has no buttons.
+
+A step may tell the owner to start a new Code session on this folder and type some words. The business analyst then first offers to start it. A session that starts or carries on setup, where the owner would type Set up Real Agent or done, always has `/business-analyst:setup` as its first message. Any other session has the step's words. It does so as the records skill's "Starting the next session" says, and gives the step's own words where it cannot.
+
+## The folder
+
+Setup runs in the owner's folder alone: `~/real-agent`, which the owner's install made, or the folder the install named with `--folder`. That folder's settings name the business analyst, so `check_plugins` gives its `sessionFolder.agent` as `business-analyst:business-analyst`.
+
+When "Set up Real Agent", done or `/business-analyst:setup` arrives, the business analyst calls `check_plugins` first. When `sessionFolder` gives an `agent` other than `business-analyst:business-analyst`, the session is on another folder. The business analyst runs no step of setup there, and calls nothing else. It offers to start setup in the owner's folder, as the records skill's "Starting the next session" says. When `check_plugins` is missing or fails, the business analyst follows "From the website" step 1 instead.
+
+When `check_plugins` gives `sessionFolder.hasActorFile` true, the folder is already signed in, so setup has run there. The business analyst then goes straight to section 4's step 1. It runs no other step of setup, not the version check or the setup page.
+
+- The question is "Start setup in ~/real-agent?", with Yes and No. When the owner has named another folder for Real Agent, the question names that one. The knowledge-base plugin's hook starts a session only on a folder directly in the home folder. For any other folder, the business analyst gives the instruction below at once.
+- On Yes, it calls `mcp__ccd_session__start_session` with `initiation` "user_asked", `cwd` the folder's full path, `use_worktree` false and `prompt` "/business-analyst:setup". The full path writes `~` out as the owner's home folder, the folder that holds the `.claude` folder this skill is installed in. Then it says "Setup has started in a new session on <folder>. Carry on there."
+- When another session started the business analyst, it cannot ask the owner itself. Its report says setup runs in <folder>. It asks that session to put the question to the owner with Yes and No, and on Yes to call `mcp__ccd_session__start_session` with the arguments above.
+- Where `mcp__ccd_session__start_session` is missing or refuses, or on No, it says "Setup runs in your Real Agent folder. Quit and reopen the Claude desktop app, start a new Code session on <folder>, and type: Set up Real Agent".
 
 ## What the owner reads
 
 The owner reads plain sentences only: no code block, table, SQL, command, test output or file name, unless they ask. Each reply holds at most one question. A sentence the owner reads has no semicolon, and says nothing about what the owner or Real Agent does not need to do. Between the messages below, the business analyst writes nothing.
 
-The one exception in setup is the setup command, in section 1. It goes below its message, alone in one fenced code block tagged `bash`. The Claude desktop app gives that block a Run button, which runs it in the app's Terminal, where its hidden prompts work.
+The exceptions in setup are the setup command, in section 1, and the sign-in command, in "From the website". Each goes below its message, alone in one fenced code block tagged `bash`. The Claude desktop app gives that block a Run button, which runs it in the app's Terminal, where its hidden prompts work. The website way's messages are in its own section.
 
-- **A failure:** one plain sentence saying what failed and that Real Agent has been told, then stop. Before the owner's sign-in, Real Agent is told by the owner. The sentence asks them to email Real Agent's support address from `real-agent.ts`, or their Real Agent contact when it is null. After the sign-in, the business analyst saves a support request as the `real-agent:support` skill does, with the command's own line. The owner's agreement to setup covers that save.
+- **A failure:** one plain sentence saying what failed and that Real Agent has been told, then stop. Before the owner's sign-in, Real Agent is told by the owner. The sentence asks them to email Real Agent's support address, support@realagent.network. After the sign-in, the business analyst saves a support request as the support skill does, with the command's own line. The owner's agreement to setup covers that save.
 
 The owner's messages, in order, in a run with no failure:
 
@@ -52,23 +77,24 @@ The owner's messages, in order, in a run with no failure:
   - "Setup also gives Real Agent its own account in your knowledge base. We use it to design, build and update your agents. It can read and change your general records, workflows and glossary, and every change it makes is in your audit log. We are also sent your firm's name and your name and email, so we know the account is yours."
   - "1. Make a Supabase access token at [supabase.com/dashboard/account/tokens](https://supabase.com/dashboard/account/tokens). Name it, choose the shortest expiry, choose Organization under Resource access, and keep Full access. Delete it on that page once setup is done."
   - "2. Click Run on the line below, and paste the token when it asks."
-  - "3. Answer its questions: your firm's name, your Supabase project, and your name, email and a password you choose."
+  - "3. Answer its questions: your firm's name, your Supabase project, the setup key Real Agent sent you, and your name, email and a password you choose."
   - "4. When it says so, start a new Code session on this folder, and type done there."
+- In a session with the desktop app's `mcp__ccd_session__start_session`, the message's line 4 is instead "4. When it says so, type done here, and I'll start the new session for you." Section 4's step 1 then starts it.
 - The summary, once the business analyst has checked the scopes in section 4: "Real Agent is set up, and you are its administrator. I stay with you in this folder, to add your staff and remind you of anything still open. Real Agent now has its own account in your knowledge base, as you agreed. I can show you what it can reach and what it has changed, and can remove it at any time."
 
-The setup command prints its own lines in the Terminal, and the owner reads them there. It prints one progress line per stage as it ends, such as "Building your Real Agent knowledge base: done." Its stages, in order, are "Creating your project in London", "Waiting for your project to be ready", "Keeping your short name, <slug>, with Real Agent", "Building your Real Agent knowledge base", "Setting up file search", "Turning on the Data API", "Making you the administrator", "Checking everything works" and "Saving the setup record". The first is for a new project only. The wait starts with "Waiting for your project to be ready. This can take a few minutes." Then it prints the five lines of Real Agent's connector's settings, public sign-up off among them, and its summary.
+The setup command prints its own lines in the Terminal, and the owner reads them there. It prints one progress line per stage as it ends, such as "Building your Real Agent knowledge base: done." Its stages, in order, are "Creating your project in London", "Waiting for your project to be ready", "Keeping your short name, <slug>, with Real Agent", "Fetching Real Agent's hosted functions", "Building your Real Agent knowledge base", "Setting up file search", "Turning on the Data API", "Making you the administrator", "Checking everything works" and "Saving the setup record". The first is for a new project only. The wait starts with "Waiting for your project to be ready. This can take a few minutes." Then it prints the five lines of Real Agent's connector's settings, public sign-up off among them, and its summary.
 
-The summary starts "Real Agent is set up in <project>, and you are its administrator." It ends with the one step left and "Start a new Code session on <folder>, and type done there." The session that gave the command started before the owner's sign-in, so its okb plugin cannot see that sign-in.
+The summary starts "Real Agent is set up in <project>, and you are its administrator." It ends with the one step left and "Start a new Code session on <folder>, and type done there." The session that gave the command started before the owner's sign-in, so its knowledge-base plugin cannot see that sign-in.
 
 When Real Agent's connector did not take Real Agent's invitation code, the command's summary gives it: "Real Agent's connector did not take its invitation code. Please email it to <Real Agent email>, so Real Agent can sign in: <code>." On the Free plan, it adds "Your Supabase plan is Free, which pauses a project nobody uses for a week. A paid plan keeps it running."
 
-Real Agent's staff load the guides and the Python runtime themselves, as their actor, since only that actor changes the Guides and Plugins scopes. At the owner's sign-in, `okb-setup` makes a one-time invitation code for each of them, and sends no email. It sends each code to Real Agent's connector, `ACCESS_URL` in `real-agent.ts`. With it go the project's address, the email the code is for, its last day and the firm's short name. The owner's agreement to setup covers that send.
+Real Agent's staff load the guides and the Python runtime themselves, as their actor, since only that actor changes the Guides and Plugins scopes. At the owner's sign-in, `okb-setup` makes a one-time invitation code for each of them, and sends no email. It sends each code to Real Agent's connector, `ACCESS_URL` in `okb-setup`'s `real-agent.ts`. With it go the project's address, the email the code is for, its last day and the firm's short name. The owner's agreement to setup covers that send.
 
-`first-administrator.sql` makes each one's actor, with the `real_agent` template's grants and no sign-in yet. Real Agent's staff member spends the code with the okb command's `sign-in --join`, and chooses their own password.
+`first-administrator.sql` makes each one's actor, with the `real_agent` template's grants and no sign-in yet. Real Agent's staff member spends the code with the real-agent command's `sign-in --join`, and chooses their own password.
 
 Real Agent applies each later upgrade itself, as its own actor, through `okb-upgrade`, which runs only an upgrade Real Agent signed. The owner gives Real Agent no role in their Supabase organisation.
 
-Setup saves each loose end as an open task in Administration, assigned to the owner: "Send Real Agent its invitation code (<email>)" for a code the connector did not take. The business analyst raises the first one still open at the start of each session. It completes the code's task once Real Agent's actor has signed in. When the code is lost or runs out, the business analyst adds Real Agent again, which makes a new code. With no staff in `real-agent.ts`, the task is "Add Real Agent as a user", which the business analyst's `okb-invite` call completes. The setup command also saves "Connect Real Agent's connector", and section 5 completes it.
+Setup saves each loose end as an open task in Administration, assigned to the owner: "Send Real Agent its invitation code (<email>)" for a code the connector did not take. The business analyst raises the first one still open at the start of each session. It completes the code's task once Real Agent's actor has signed in. When the code is lost or runs out, the business analyst adds Real Agent again, which makes a new code. With no staff in `okb-setup`'s `real-agent.ts`, the task is "Add Real Agent as a user", which the business analyst's `okb-invite` call completes. The setup command also saves "Connect Real Agent's connector", and section 5 completes it.
 
 ## Before setup
 
@@ -80,14 +106,113 @@ The owner needs a Supabase account. The setup command finds or creates the proje
 
 **AI guided:** the business analyst sends the account step only when the owner has no account, and waits for them to say it is done.
 
+## From the website
+
+The business analyst takes this way when Claude in Chrome answers in the session. Otherwise it gives the setup command of section 1.
+
+It works on Real Agent's setup page, `https://mcp.realagent.network/start`, in the owner's own Chrome. It never works on a Supabase page. The knowledge-base plugin's hook refuses it every call on a tab at a Supabase address, a read included. The hook also refuses it every password field. The owner signs in to Supabase, approves both of Real Agent's apps there and types their password.
+
+The page shows one step at a time. In `read_page`, each step is a region named "Setup step: <step>", with a heading. The steps are:
+
+- `start`, with its two buttons, "Make a Supabase account" and "I have a Supabase account";
+- `supabase`, with a link to Supabase's sign-up or sign-in, and a direct link to Real Agent's approval page;
+- `details`, the owner's answers;
+- `building`, while the setup runs;
+- `password`, the owner's password;
+- `maintain`, the maintenance approval;
+- `done`, the end;
+- `stopped`, a setup that did not go on;
+- `note`, the page Supabase sends the owner back to after an approval they did not give, or one that failed. Its heading says which.
+
+A page with none of these is not the setup page, and the business analyst stops and says so. It reads which step the page is on with `read_page`, since only its tree names the step. It reads the step's lines and values with `get_page_text`. It never runs a script on the page.
+
+It lists Chrome's tabs with `tabs_context_mcp` after each call that can change a page. It waits for the owner's word, except while the setup runs in step 5. Each reply holds one step and at most one question.
+
+### The plugins' versions
+
+Claude Code updates Real Agent's plugins in the background only once automatic updates are on, and loads a new version only in a new session. So setup brings them up to date before it starts.
+
+- **Person:** says whether to update Real Agent's plugins when one is behind. After an update, says whether to start a new session.
+- **Business analyst agent:** does each of these, in order.
+  - It runs `claude plugin marketplace update real-agent`, then `claude plugin list --json`. For each of `business-analyst@real-agent`, `assistant@real-agent` and `knowledge-base@real-agent`, it takes the entry whose `scope` is `user`. It passes over any other, such as a project install from another folder, which `claude plugin update` doesn't change. It compares that entry's `version` with the `version` in the marketplace's `plugins/<plugin>/.claude-plugin/plugin.json`, in `~/.claude/plugins/marketplaces/real-agent`.
+  - It runs this command, the one the install scripts run. It turns on automatic updates for Real Agent's plugins in Claude's `settings.json`, in `~/.claude` or the folder `CLAUDE_CONFIG_DIR` names, and keeps every other setting in the file. It prints `on`, `already` or `unreadable`. On `on`, the business analyst says "I've turned on automatic updates for Real Agent's plugins, so you always have the latest, in Claude's settings file." On `already`, it says nothing about them. On `unreadable`, or when the command fails, the file is left as it is. It then says in one sentence that automatic updates aren't on, as Claude's settings file isn't readable JSON.
+
+    ```
+    node -e 'const fs=require(`fs`),p=require(`path`),d=process.env.CLAUDE_CONFIG_DIR||p.join(require(`os`).homedir(),`.claude`),f=p.join(d,`settings.json`),r=x=>fs.existsSync(x)?JSON.parse(fs.readFileSync(x,`utf8`)):{};let s,k;try{s=r(f)}catch{}if(!s||typeof s!==`object`||Array.isArray(s)){console.log(`unreadable`);process.exit(1)}try{k=r(p.join(d,`plugins`,`known_marketplaces.json`))[`real-agent`]}catch{}const m=s.extraKnownMarketplaces??={};if(m[`real-agent`]?.autoUpdate===true){console.log(`already`);process.exit(0)}m[`real-agent`]={source:k?.source??{source:`github`,repo:`Real-Agent-Network-Limited/real-agent-marketplace`},...m[`real-agent`],autoUpdate:true};fs.mkdirSync(d,{recursive:true});fs.writeFileSync(f,JSON.stringify(s,null,2)+`\n`);console.log(`on`)'
+    ```
+
+  - When a plugin is behind, it gives one line for each, such as "business-analyst 0.24.1 is installed, and 0.26.0 is the latest." Then it asks "Shall I update Real Agent's plugins to the latest versions?" with Yes and Not now. On Yes, it runs `claude plugin update <plugin>@real-agent` for each one that is behind, one at a time. Then it runs `claude plugin list --json` again, and compares each `user` entry's version again.
+  - When every plugin now has the latest version, it says "The new versions load only in a new session." It offers to start a new Code session in the same folder with /business-analyst:setup, as "The folder" says. The question is "Start setup again in a new session on <folder>?", with Yes and No, and on Yes it calls `mcp__ccd_session__start_session` with the arguments there. It then runs no more of setup in this session. On No, or where `mcp__ccd_session__start_session` is missing or refuses, it says "The new versions load the next time you open a Code session." Then it goes on with setup in this session, on the versions loaded now.
+  - When a plugin is still behind after the update, or its update failed, it names each one in one line, such as "okb didn't update, and stays at 0.30.1 for now." It offers no new session, and goes on with setup in this session.
+  - On Not now, or when none is behind, it says nothing about versions and goes on with setup.
+  - When a `claude` command isn't found or fails, it says so in one line, and goes on with setup.
+
+### Before the build
+
+1. **Check that the plugins are up to date and work, and that Claude in Chrome answers.**
+   - **Person:** answers the questions "The plugins' versions" asks, if any.
+   - **Business analyst agent:** calls `check_plugins`. Without the knowledge-base plugin's tools, the plugins' programs are missing. It then gives the owner's install command from the public guide's section 1, and stops. Otherwise it checks each Real Agent plugin's version, as "The plugins' versions" says, and then calls `tabs_context_mcp`. When that answers, it goes on to step 2. When it is missing or Chrome is not connected, it says "Claude in Chrome isn't connected, so we'll set up with one command instead." Then it follows "Before setup" and section 1.
+
+
+2. **Open the setup page, and hand over to Supabase.**
+   - **Person:** says whether they already have a Supabase account, and presses Allow when Claude Code asks. On Supabase's pages, they make an account or sign in, choose the organisation, and approve Real Agent's setup. Then they say done.
+   - **Business analyst agent:** opens `https://mcp.realagent.network/start` in a new tab with `tabs_create_mcp` and `navigate`, and reads it. On the `start` step, it says "Real Agent's setup page is open in a new tab in your Chrome. Switch to Chrome to look at it yourself. Once you answer, you can watch me work on that page, step by step. If you have no Supabase account yet, I'll press Make a Supabase account, and Supabase asks you to make a free one. If you have one, I'll press I have a Supabase account, and Supabase asks you to sign in. Either way, Supabase then asks you to approve Real Agent's setup. Those pages are yours, as I can't work on Supabase's pages." Then it asks "Do you already have a Supabase account?" as one question, with Yes and No. On No, it presses "Make a Supabase account", and on Yes, "I have a Supabase account". Claude Code puts the press to the owner. On the `supabase` step that follows, it notes the address of the step's link "Go to Real Agent's approval page". Step 3 gives it to the owner when Supabase loses the way. Then it presses the step's first link, "Make your Supabase account" or "Sign in to Supabase", which Claude Code puts to the owner too. Then it goes on with step 3.
+3. **Say where the owner is, until the tab is back on the setup page.**
+   - **Person:** makes an account or signs in on Supabase's page, and authorizes Real Agent's setup. Answers each question.
+   - **Business analyst agent:** after each button or link it presses, and each time the owner answers, it reads Chrome's tabs with `tabs_context_mcp`. It says where the owner is and what to do there, and never leaves the owner to find a page. Supabase's confirmation email, and a link the owner clicks, may open a new tab. So it looks at every tab at a `https://supabase.com` address, the newest first, then the setup tab. It takes the line for the first one it knows:
+     - At `https://supabase.com/dashboard/sign-up`, it says "Supabase's sign-up page is open in your Chrome. Make your account there, and confirm the email Supabase sends you. Supabase then takes you to Real Agent's approval page."
+     - At `https://supabase.com/dashboard/sign-in`, it says "Supabase's sign-in page is open in your Chrome. Sign in there. Supabase then takes you to Real Agent's approval page."
+     - At `https://supabase.com/dashboard/authorize`, it says "Supabase's page "Authorize Real Agent setup" is open in your Chrome. It asks you to let Real Agent's setup work in your Supabase account. Under Organization, choose the organisation that should hold your firm's Real Agent project. The permissions let Real Agent's setup make that one project and build everything in it, and only read your list of organisations. Then press Authorize Real Agent setup. Supabase sends you back to Real Agent's setup page." Then it asks "Have you authorized Real Agent's setup?" with Done and Not yet.
+     - At `https://supabase.com/authorize?auth_id=<id>`, Supabase's page that can't be found, it reads the auth_id from the tab's address. When it is a UUID, it says "Supabase sent you to a page that doesn't exist. Click this link to get to Real Agent's approval page." Below it goes the one link, `https://supabase.com/dashboard/authorize?auth_id=<id>`.
+       When the address holds no auth_id, or one that is not a UUID, it opens `https://mcp.realagent.network/start` in a new tab with `tabs_create_mcp` and `navigate`. It says "Supabase sent you to a page that doesn't exist, and its address doesn't say which approval it was. I've opened Real Agent's setup page again in a new tab, so we can start this step again." Then it carries on from step 2's question.
+     - At any other `https://supabase.com` address, such as Supabase's dashboard after the email is confirmed, it says "Supabase's own dashboard is open in your Chrome, not Real Agent's approval page. Click this link to get to Real Agent's approval page." Below it goes the one link it noted on the `supabase` step. When it noted none, it opens the setup page again in a new tab, as for a page that doesn't exist.
+     - Back on `https://mcp.realagent.network/start`, it reads the page with `read_page`. A `note` step headed "Nothing was set up" means the owner did not approve. It says so in one sentence, and offers to open the start page again.
+
+     Once the owner has chosen the website, it stays with the website. It never offers the setup command or an access token instead, and never says the website setup can't work. That holds on every Supabase page, the one that doesn't exist included.
+
+4. **Show the details, fill them in once the owner approves, and start the build.**
+   - **Person:** checks the details, and says yes or what to change. Presses Allow when Claude Code asks to press "Set up Real Agent".
+   - **Business analyst agent:** on the `details` step, it shows the owner what it will fill in, one line each:
+     - the firm's name, and the owner's name and email, from what the owner said in the session;
+     - the Supabase organisation, from the page's list;
+     - the project, a new one unless the owner names an empty one from the list;
+     - the region, London unless the owner chooses another.
+
+     It asks for any detail it lacks, one per reply. It repeats the line under the project about Supabase's Free plan, when the page shows it. Then it asks "Shall I fill these in and start the setup?" On the owner's yes alone, it fills each field with `form_input` by its ref. It reads the page again, then presses "Set up Real Agent", which Claude Code puts to the owner. It repeats a refusal the page shows, and asks the owner what to change.
+
+### The build and after
+
+5. **Report each step as the page shows it.**
+   - **Person:** none. Setup takes a few minutes.
+   - **Business analyst agent:** while the page shows `building`, it waits with `computer`'s `wait` action. Then it reads the step with `read_page`, and the step's lines with `get_page_text`. It tells the owner each step the page marks done or failed, once, in the page's words. It goes on until the page shows `password`, `maintain`, `done` or `stopped`. On `stopped`, it gives the page's line. It asks the owner to start again from the page with the same answers, which carries on in the same project. A second stop at the same step is a failure, as "What the owner reads" says.
+6. **Hand over for the password, then for the maintenance approval.**
+   - **Person:** on the `password` step, types their chosen password twice, presses "Save my password", and says done. On the `maintain` step, presses "Approve maintenance access". They approve Real Agent maintenance on Supabase's page, and say done once back.
+   - **Business analyst agent:** on the `password` step, it says "Now choose your password on the page. Type it twice and press Save my password. It goes from your browser straight to your own Supabase project, so neither Real Agent nor I see it. Tell me when it's saved." It touches no field of that step. On the owner's word, it reads the page and goes on with step 5.
+
+     On the `maintain` step, it says "One more approval. Press Approve maintenance access on the page, and approve Real Agent maintenance on Supabase's page. It lets Real Agent update its own functions in your project and check it's running. It can't read or change your data. Tell me when you're back." It waits for the owner's word, then reads the step with `read_page`. A `note` step headed "Maintenance access was not approved" gives Supabase's reason. It repeats it, and asks the owner to choose "Back to your setup" and approve again.
+
+7. **Read the end, and say who does what next.**
+   - **Person:** none.
+   - **Business analyst agent:** once `read_page` shows the `done` step, it reads the page with `get_page_text`. It notes the connector's address, and under it the project address, the publishable key and the email. It says "Real Agent is set up for <firm>, and you're its administrator. Once Real Agent confirms your firm, the Owner of your Claude organisation adds Real Agent's connector. They add it at the address below, under Organization settings, then Connectors. Real Agent turns your subscription on once you've paid." Below it, alone in a fenced code block with no language tag, goes the connector's address. It saves nothing, since the setup saved the setup record and the open task itself.
+
+8. **Sign the owner's folder in.**
+   - **Person:** clicks **Run** on the command, and types the password they chose at its hidden prompt. Then they start a new Code session on this folder, and type done there.
+   - **Business analyst agent:** says "Last, sign this folder in as you. Click Run on the line below, and type the password you chose on the setup page when it asks. Then open a new Code session here, and type done." In a session with `mcp__ccd_session__start_session`, its last sentence is instead "Then type done here, and I'll start the new session for you." Below it, alone in a fenced code block tagged `bash`, goes the command. It writes in the project address, the publishable key and the email from the `done` step. It writes `<marketplace>` and `<folder>` in full, as in section 1. The folder stays the business analyst's. When the owner types done, section 4's step 1 checks the scopes, and its step 3 follows.
+
+     ```bash
+     node "<marketplace>/plugins/knowledge-base/cli/real-agent.mjs" setup --folder "<folder>" --email <email> --url <project URL> --key <publishable key> --agent business-analyst:business-analyst
+     ```
+
+**AI guided:** the business analyst gives one step per reply, and asks only what each step asks. It does nothing while the tab is on a Supabase page.
+
 ## 1. The setup command
 
 1. **Give the command.**
-   - **Person:** makes a Supabase access token as the message says, and clicks **Run** on the command the business analyst shows in the chat. Pastes the token, then answers the command's questions. They are the firm's name, the Supabase organisation and project, and their name, email and chosen password, twice. In human only mode, the owner instead follows the Person lines of sections 2 to 4, in the Supabase dashboard.
+   - **Person:** makes a Supabase access token as the message says, and clicks **Run** on the command the business analyst shows in the chat. Pastes the token, then answers the command's questions. They are the firm's name, the Supabase organisation and project, the setup key Real Agent sent them, and their name, email and chosen password, twice. In human only mode, the owner instead follows the Person lines of sections 2 to 4, in the Supabase dashboard.
    - **Business analyst agent:** sends the setup command's message "What the owner reads" gives. Below it goes the command, alone in a single fenced code block tagged `bash`. Its `<marketplace>` is the real-agent marketplace's copy, `~/.claude/plugins/marketplaces/real-agent`, and `<folder>` is the session's folder from `check_plugins`. It writes both in full, so the block runs as it is. Then it waits. It never runs the command itself, and never asks for the token.
 
      ```bash
-     node "<marketplace>/plugins/okb/cli/okb.mjs" setup --owner --folder "<folder>"
+     node "<marketplace>/plugins/knowledge-base/cli/real-agent.mjs" setup --owner --folder "<folder>"
      ```
 
 2. **What the command does.**
@@ -97,13 +222,15 @@ The owner needs a Supabase account. The setup command finds or creates the proje
      - It lists the organisation's projects and asks which, or offers a new one. A new one is named after the firm, in London. On a paid plan, it creates one only after the owner types yes.
      - It reads a project picked from the list with `state.sql` before it saves anything. One already set up, or holding records or files, gets "<project> already holds a knowledge base. Choose another project, or a new one.", and the list is asked again.
      - On a run after a stop, it reads `state.sql` again. A project already set up goes straight to the connector's settings. An attempt with no records or files is cleared once the owner types yes. A project that already holds records stops the command.
-     - It keeps the firm's short name, its slug, with Real Agent's connector. It deploys the hosted functions and runs the setup files, as section 2 gives them.
+     - It keeps the firm's short name, its slug, with Real Agent's connector.
+     - It asks for the setup key at a hidden prompt, and fetches Real Agent's hosted functions from the connector with it. A key the connector does not take stops the command before anything is deployed. The key works for one project, and a run after a stop asks for it again.
+     - It deploys the hosted functions and runs the setup files, as section 2 gives them.
      - It signs the owner in, runs `first-administrator.sql`, the health check and the scopes check, and saves the setup record and the open task.
      - It makes the five settings of Real Agent's connector with the slug, and prints the summary.
 
 3. **When the command stops.**
    - **Person:** clicks **Run** again. The command carries on from where it stopped, with the same project and slug.
-   - **Business analyst agent:** when the owner says the command stopped, it asks them to click Run on the same command again. When a key line says to run it again in 20 minutes, it tells the owner that time, and has them click Run then. When a line says Supabase refused the token, the owner makes a new token and runs it again. A project that already holds Real Agent records, or a second stop at the same step, is a failure, as "What the owner reads" says.
+   - **Business analyst agent:** when the owner says the command stopped, it asks them to click Run on the same command again. When a key line says to run it again in 20 minutes, it tells the owner that time, and has them click Run then. When a line says Supabase refused the token, the owner makes a new token and runs it again. When a line says Real Agent's connector did not take the setup key, the owner checks the key and runs it again. A second refusal of the key is a failure: the owner emails support@realagent.network for a new key. A project that already holds Real Agent records, or a second stop at the same step, is a failure, as "What the owner reads" says.
 
 **AI guided:** the business analyst sends the setup command's message once, and asks nothing else until the owner types done.
 
@@ -118,7 +245,7 @@ The setup command does each step of this section. Its lines are for a person wor
    - **Person:** in the dashboard's SQL Editor, runs the whole of `setup.sql`, then `file-search.sql`, then `file-search-scopes.sql`, each in a new query, unchanged. When the editor offers to change a file or turn on Row Level Security, chooses the option that runs it unchanged.
    - **Business analyst agent:** none: the setup command does it.
 3. **Deploy the hosted functions.**
-   - **Person:** opens **Edge Functions** and deploys each function in the editor. `file-search-worker` takes its `index.ts`, its `text.ts`, and `vendor/sheetjs-0.20.3/xlsx.mjs` and `vendor/sheetjs-0.20.3/types/index.d.ts` at those paths, with JWT verification off. `file-search`, `file-search-purge`, `okb-invite` and `password-reset` each take their `index.ts`, with it on. `okb-join` takes its `index.ts`, with it off. `okb-upgrade` takes its `index.ts` and `upgrade-key.ts`, with it on. `graph-reader` takes its `index.ts` and `prompt.ts`, with it off. It stays off until an administrator adds the firm's own Anthropic API key, as the business analyst describes. Then runs `schedule.sql`, with the project reference in place of its placeholder.
+   - **Person:** gets the functions' files from Real Agent's connector with the setup key Real Agent sent. A `POST` to `https://mcp.realagent.network/api/functions` gives them, with the JSON body `{"project_url": "<project URL>", "publishable_key": "<publishable key>", "setup_key": "<setup key>"}`. Then opens **Edge Functions** and deploys each function in the editor. `file-search-worker` takes its `index.ts`, its `text.ts`, and `vendor/sheetjs-0.20.3/xlsx.mjs` and `vendor/sheetjs-0.20.3/types/index.d.ts` at those paths, with JWT verification off. `file-search`, `file-search-purge`, `okb-invite` and `password-reset` each take their `index.ts`, with it on. `okb-join` takes its `index.ts`, with it off. `okb-upgrade` takes its `index.ts` and `upgrade-key.ts`, with it on. `slack-approve` takes its `index.ts` and `approve-key.ts`, with it off. `graph-reader` takes its `index.ts` and `prompt.ts`, with it off. It stays off until an administrator adds the firm's own Anthropic API key, as the business analyst describes. Then runs `schedule.sql`, with the project reference in place of its placeholder.
    - **Business analyst agent:** none: the setup command does it.
 4. **Expose the Data API.** Supabase's Data API serves the `okb` schema, through which each person's agent works.
    - **Person:** runs `data-api.sql` in the SQL Editor, or ticks `okb` under the Data API's **Exposed schemas** and saves.
@@ -130,7 +257,7 @@ The setup command does each step of this section. Its lines are for a person wor
 
 The owner's Auth user is their Supabase sign-in. The `okb-setup` hosted function makes it with Supabase Auth's own admin API, from the name, email and password the owner types into the setup command. The business analyst never sees the password.
 
-- **Person:** types their name, their email and the password they choose, twice, when the setup command asks. In human only mode, the owner instead creates their Auth user under **Authentication**, **Users**, **Add user**. They run `bootstrap.sql` steps 1, 2 and 3e for themselves. Then they run `okb setup --folder <folder> --email <email> --url <project URL> --key <publishable key> --agent business-analyst:business-analyst`.
+- **Person:** types their name, their email and the password they choose, twice, when the setup command asks. In human only mode, the owner instead creates their Auth user under **Authentication**, **Users**, **Add user**. They run `bootstrap.sql` steps 1, 2 and 3e for themselves. Then they run `real-agent setup --folder <folder> --email <email> --url <project URL> --key <publishable key> --agent business-analyst:business-analyst`.
 - **Business analyst agent:** none: the setup command asks for it.
 
 **AI guided:** the business analyst writes nothing during the sign-in.
@@ -138,21 +265,21 @@ The owner's Auth user is their Supabase sign-in. The `okb-setup` hosted function
 ## 4. Finish
 
 1. **Check that it works.**
-   - **Person:** runs `health.sql` in the SQL Editor, and sees `ok` true. Under **Edge Functions**, sees the nine functions, with JWT verification off for `okb-setup`, `file-search-worker`, `okb-join` and `graph-reader` alone.
-   - **Business analyst agent:** when the owner types done in a new session, signed in as them, it calls `okb_get_scopes`. It must list `general`, `routines`, `reference` and `plugins`. Then it gives the summary "What the owner reads" gives. When done arrives in a session whose okb plugin has no sign-in, with only `check_plugins` and the page tools, it says "Start a new Code session on this folder, and type done there."
+   - **Person:** runs `health.sql` in the SQL Editor, and sees `ok` true. Under **Edge Functions**, sees the eleven functions, with JWT verification off for `okb-setup`, `file-search-worker`, `okb-join`, `slack-approve` and `graph-reader` alone.
+   - **Business analyst agent:** when the owner types done, or `/business-analyst:setup` arrives, in a session signed in as them, it calls `okb_get_scopes`. It must list `general`, `routines`, `reference` and `plugins`. Then it gives the summary "What the owner reads" gives. When done arrives in a session whose knowledge-base plugin has no sign-in, it has only `check_plugins` and the page tools. It takes done as the owner's yes, and calls `mcp__ccd_session__start_session` at once, with the arguments "The folder" gives and `/business-analyst:setup` as its first message. Claude Code's own prompt is then the one question. Where it cannot, it says "Start a new Code session on this folder, and type done there."
 2. **Save the setup record.**
-   - **Person:** in human only mode, runs `okb okb_add_record` in the setup folder, with the fields below.
-   - **Business analyst agent:** none: the setup command saves it with `okb_add_record`, as the owner. It saves it with `p_scope=administration`, `p_kind=evidence` and `p_title=Real Agent setup`. Its `p_fields` hold a `summary` that says "whose short name is <slug>", and `source_reference` "okb setup --owner". Nothing is saved on the owner's computer. It saves the open task "Connect Real Agent's connector" the same way, and drops `okb_setup`.
+   - **Person:** in human only mode, runs `real-agent okb_add_record` in the setup folder, with the fields below.
+   - **Business analyst agent:** none: the setup command saves it with `okb_add_record`, as the owner. It saves it with `p_scope=administration`, `p_kind=evidence` and `p_title=Real Agent setup`. Its `p_fields` hold a `summary` that says "whose short name is <slug>", and `source_reference` "real-agent setup --owner". Nothing is saved on the owner's computer. It saves the open task "Connect Real Agent's connector" the same way, and drops `okb_setup`.
 
 3. **Real Agent's connector.**
    - **Person:** once Real Agent confirms the firm, the Owner of the firm's Claude organisation adds Real Agent's connector at `https://mcp.realagent.network/<slug>`.
-   - **Business analyst agent:** while `okb_get_assigned` lists the open task "Connect Real Agent's connector", it reads the setup record with `okb_find_records` and `okb_show_record`. The slug is what follows the exact phrase "whose short name is " in its `summary`, up to the full stop. When a Real Agent connector's `show_home` is in the session, it completes the task as the `real-agent:outstanding` skill's step 3 does, then calls `show_home`. With more than one Real Agent connector, it calls each one's `show_home` until one's answer names this firm's project, and uses that one. The project is `https://<projectRef>.supabase.co`, with `projectRef` from the okb plugin's `whoami`. When none does, it says Real Agent's connector for this firm is not connected yet, and gives the address as below. Otherwise it says, once in the session, "Once Real Agent confirms your firm, the Owner of your Claude organisation adds Real Agent's connector at the address below." Below it, alone in a fenced code block with no language tag, goes `https://mcp.realagent.network/<slug>`, with the slug written in. It never asks the owner for the address. A summary without the phrase is a firm set up before the command, which section 5 covers.
+   - **Business analyst agent:** while `okb_get_assigned` lists the open task "Connect Real Agent's connector", it reads the setup record with `okb_find_records` and `okb_show_record`. The slug is what follows the exact phrase "whose short name is " in its `summary`, up to the full stop. When a Real Agent connector's `show_home` is in the session, it completes the task as the outstanding skill's step 3 does, then calls `show_home`. With more than one Real Agent connector, it calls each one's `show_home` until one's answer names this firm's project, and uses that one. The project is `https://<projectRef>.supabase.co`, with `whoami`'s `projectRef`. When none does, it says Real Agent's connector for this firm is not connected yet, and gives the address as below. Otherwise it says, once in the session, "Once Real Agent confirms your firm, the Owner of your Claude organisation adds Real Agent's connector at the address below." Below it, alone in a fenced code block with no language tag, goes `https://mcp.realagent.network/<slug>`, with the slug written in. It never asks the owner for the address. A summary without the phrase is a firm set up before the command, which section 5 covers.
 
 **AI guided:** the business analyst ends with the summary, then follows step 3.
 
 ## 5. Real Agent's connector
 
-The connector draws Real Agent's cards, such as the home card, in Claude. It is at `https://mcp.realagent.network/<slug>`, the firm's short name, which Real Agent's operator confirms. Each person connects it once in Claude and signs in as themselves, so their grants hold.
+The connector draws Real Agent's cards, such as the home card, in Claude. It is at `https://mcp.realagent.network/<slug>`, the firm's short name, which Real Agent confirms. Each person connects it once and signs in as themselves, so their grants hold.
 
 The connector needs five settings in the project, and its address added to the firm's Claude organisation. The setup command makes the five settings. A firm set up before it makes them in step 3. Any step the owner says is done is skipped.
 
@@ -161,10 +288,10 @@ The connector needs five settings in the project, and its address added to the f
    - **Business analyst agent:** calls `okb_get_assigned`. When it lists an open task titled "Connect Real Agent's connector" in Administration, it goes on to step 2. Otherwise it saves one with `okb_add_record`, with `p_scope=administration`, `p_kind=activity` and `p_title="Connect Real Agent's connector"`. Its `p_reason` is "An open task setup left for the administrator." Its `p_fields` make it a task for the owner, due in 7 days, as `first-administrator.sql` does. The description is "Make Real Agent's connector's settings in Supabase, and add Real Agent's connector to Claude, once Real Agent gives its address." The completion requirement is "The owner's home card shows in Claude."
 2. **Wait for the address.**
    - **Person:** hears that the firm is confirmed, with the address, and tells the analyst.
-   - **Business analyst agent:** for a firm the setup command set up, section 4's step 3 takes this step's place. Otherwise it raises the task each session until done, as "Open tasks from setup" says. When the owner gives the address, it checks it is `https://mcp.realagent.network/` and one slug, which is lower-case words and numbers joined by hyphens. With any other, it says "That isn't the address of Real Agent's connector. Please check it with Real Agent." and stops. It reads the setup record, the evidence titled "Real Agent setup" in Administration, with `okb_find_records` and `okb_show_record`. When its `source_reference` is "okb setup --owner" and its `summary` says "whose short name is <slug>" with this slug, it goes on to step 4. Otherwise it goes on to step 3.
+   - **Business analyst agent:** for a firm the setup command set up, section 4's step 3 takes this step's place. Otherwise it raises the task each session until done, as "Open tasks from setup" says. When the owner gives the address, it checks it is `https://mcp.realagent.network/` and a slug of lower-case words and numbers joined by hyphens. With any other, it says "That isn't the address of Real Agent's connector. Please check it with Real Agent." and stops. It reads the setup record, the evidence "Real Agent setup" in Administration, with `okb_find_records` and `okb_show_record`. When its `source_reference` is "real-agent setup --owner", "okb setup --owner" or "Real Agent's website setup" and its `summary` says "whose short name is <slug>" with this slug, it goes on to step 4. Otherwise it goes on to step 3.
 3. **Make the connector's settings.**
-   - **Person:** clicks **Run** on the command the business analyst shows in the chat. Makes a Supabase access token at the address the command gives, as it says, and pastes it at its prompt. When the command prints five lines that each say done, deletes the token on that page, and types "done" in the session. In human only mode, they run the same command, or follow the steps below.
-   - **Business analyst agent:** says "This makes the five settings Real Agent's connector needs in your Supabase project. Click Run on the line below. It asks for a Supabase access token, and tells you where to make one. Name it, choose the shortest expiry, choose Organization under Resource access, and keep Full access. Delete it on that page once every line says done. Then type done here." Below it goes the command, alone in a single fenced code block tagged `bash`. The command is `node "<marketplace>/plugins/okb/cli/okb.mjs" connector-settings --url <project URL> --slug <slug>`. Its `<marketplace>` is as in section 1, and the project URL is `https://<projectRef>.supabase.co`, with `projectRef` from the okb plugin's `whoami`. It writes in real values. Before it shows the command, it reads the project's public signing keys with `WebFetch`, at `https://<projectRef>.supabase.co/auth/v1/.well-known/jwks.json`. A key with `alg` `ES256` or `RS256` there means the key is done already, so step 1 below is skipped. The command still runs, for the four auth settings. Then it waits. It never runs the command itself, and never asks for the token.
+   - **Person:** clicks **Run** on the command the business analyst shows in the chat. Makes a Supabase access token at the address the command gives, as it says, and pastes it at its prompt. When the command's five lines each say done, deletes the token on that page, and types "done" in the session. In human only mode, they run the same command, or follow the steps below.
+   - **Business analyst agent:** says "This makes the five settings Real Agent's connector needs in your Supabase project. Click Run on the line below. It asks for a Supabase access token, and tells you where to make one. Name it, choose the shortest expiry, choose Organization under Resource access, and keep Full access. Delete it on that page once every line says done. Then type done here." Below it goes the command, alone in a single fenced code block tagged `bash`. The command is `node "<marketplace>/plugins/knowledge-base/cli/real-agent.mjs" connector-settings --url <project URL> --slug <slug>`. Its `<marketplace>` is as in section 1, and the project URL is `https://<projectRef>.supabase.co`, with `whoami`'s `projectRef`. It writes in real values. Before it shows the command, it reads the project's public signing keys with `WebFetch`, at `https://<projectRef>.supabase.co/auth/v1/.well-known/jwks.json`. A key with `alg` `ES256` or `RS256` there means the key is done already, so step 1 below is skipped. The command still runs, for the four auth settings. Then it waits. It never runs the command itself, and never asks for the token.
    - **When the command stops:** a key line that says to run it again gives the time. The business analyst tells the owner that time, and has them click Run then. When a line says Supabase refused the token, the owner makes a new token and runs it again. Step 4 waits until a run's lines all say done. When another line says failed, it gives the owner the four steps below instead, one per reply. Then it goes on to step 4.
 
    By hand, in the Supabase dashboard:
@@ -185,8 +312,8 @@ The connector needs five settings in the project, and its address added to the f
    - **Person:** the Owner of the firm's Claude organisation adds a custom connector named Real Agent under **Organization settings → Connectors**, with the URL `https://mcp.realagent.network/<slug>`.
    - **Business analyst agent:** says, with the slug written in, "Next, in Claude, open Organization settings, then Connectors, and add a custom connector called Real Agent with the URL below. Only an Owner of your Claude organisation can do this. Tell me when it's added." Below it, alone in a fenced code block with no language tag, goes `https://mcp.realagent.network/<slug>`.
 5. **Connect and check.**
-   - **Person:** in Claude, opens Customize, then Connectors, and connects Real Agent. On the sign-in page, signs in with their knowledge base email and password, and presses Allow. Then starts a new Code session on this folder and asks "What is outstanding?" for the home card.
-   - **Business analyst agent:** says "Last, in Claude, open Customize, then Connectors, and connect Real Agent. Sign in with your knowledge base email and password, and press Allow. Then start a new Code session on this folder, and ask me what is outstanding. Your home card should show." When the home card shows, it completes the task, as its "Open tasks from setup" says, with the reason "The owner's home card showed." When the sign-in is turned away, it takes the owner through step 3 first, then step 5.
+   - **Person:** in Claude, opens Customize, then Connectors, and connects Real Agent. Signs in with their knowledge base email and password, and presses Allow. Then asks "What is outstanding?" in a new session here.
+   - **Business analyst agent:** says "Last, in Claude, open Customize, then Connectors, and connect Real Agent. Sign in with your knowledge base email and password, and press Allow. Then start a new Code session on this folder, and ask me what is outstanding. Your home card should show." It offers that session first, with "What is outstanding?". When the home card shows, it completes the task, as its "Open tasks from setup" says, with the reason "The owner's home card showed." When the sign-in is turned away, it takes the owner through step 3 first, then step 5.
 
 Every person connects it the same way, as the guide "Connecting Real Agent's connector" says.
 
@@ -194,7 +321,7 @@ Every person connects it the same way, as the guide "Connecting Real Agent's con
 
 ## Status requests
 
-Setup has finished when `general`, `routines`, `reference` and `plugins` are there, the check the `business-analyst:routine-interview` skill's section 1 makes before an interview. In a folder with no sign-in yet, setup has not started or stopped part way, and the setup command carries on from where it stopped. Once the owner is signed in, the business analyst calls `okb_get_scopes`. It answers in one sentence: not started or stopped part way, or set up and working. It adds the next step and who does it. Once setup has finished, Real Agent's connector is set up when the task "Connect Real Agent's connector" is completed.
+Setup has finished when `general`, `routines`, `reference` and `plugins` are there, the check the routine-interview skill's section 1 makes before an interview. In a folder with no sign-in yet, setup has not started or stopped part way, and the setup command carries on from where it stopped. Once the owner is signed in, the business analyst calls `okb_get_scopes`. It answers in one sentence: not started or stopped part way, or set up and working. It adds the next step and who does it. Once setup has finished, Real Agent's connector is set up when the task "Connect Real Agent's connector" is completed.
 
 ## Problems
 

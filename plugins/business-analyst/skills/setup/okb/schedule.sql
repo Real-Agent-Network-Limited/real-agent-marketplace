@@ -12,7 +12,8 @@ select vault.create_secret(replace(gen_random_uuid()::text || gen_random_uuid():
 select vault.create_secret('https://<project reference>.supabase.co', 'file_search_project_url',
  'The project''s own address, for the schedule''s calls to its hosted functions');
 
--- Every minute, fail exhausted rows and call file-search-worker while any work waits.
+-- Every minute, fail exhausted rows and call file-search-worker while a file waits for its text. The vectors are made on
+-- the computers of the people signed in, by the okb command, so the schedule calls no embed or graph job.
 select cron.schedule('file-search-work', '* * * * *', 'select file_search.dispatch()');
 
 -- The graph reader's secret, which only the database and graph-reader read, and its schedule: every 15 minutes,
@@ -23,6 +24,10 @@ select vault.create_secret(replace(gen_random_uuid()::text || gen_random_uuid():
 where not exists (select 1 from vault.decrypted_secrets where name = 'graph_reader_secret');
 select cron.schedule('graph-reader', '*/15 * * * *', 'select okb_private.graph_reader_dispatch()');
 
--- Check: the job, and both secrets by name. The secrets' values are never shown.
-select jobname, schedule, active from cron.job where jobname in ('file-search-work', 'graph-reader') order by jobname;
+-- Each hour, each master list whose load is due raises its task, assigned to the person who set its schedule
+-- (setup.sql's section 8ah).
+select cron.schedule('master-loads-due', '7 * * * *', 'select okb_private.master_loads_due()');
+
+-- Check: the jobs, and the secrets by name. The secrets' values are never shown.
+select jobname, schedule, active from cron.job where jobname in ('file-search-work', 'graph-reader', 'master-loads-due') order by jobname;
 select name from vault.decrypted_secrets where name in ('file_search_worker_secret', 'file_search_project_url', 'graph_reader_secret') order by name;

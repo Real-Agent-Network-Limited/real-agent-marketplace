@@ -1,0 +1,1282 @@
+{
+ "title": "Stack catalogue",
+ "description": "Real Agent's catalogue of the systems a UK estate agency runs on: one or more options for each part of the stack, with the agencies each suits, its costs as its vendor publishes them and the day they were read. A vendor that publishes no price is priced on request. Real Agent's stack skill recommends from it alone.",
+ "reviewed_on": "2026-11-30",
+ "review_every": "quarter",
+ "approval": {
+  "by": "Real Agent's owner",
+  "on": "2026-11-30",
+  "note": "Approved for UK estate agencies."
+ },
+ "parts": [
+  {
+   "code": "crm",
+   "name": "CRM",
+   "meaning": "The estate agency software that keeps the agency's properties, applicants, vendors, landlords, viewings, offers and sales or tenancies.",
+   "other_names": [
+    "estate agency software",
+    "agency software"
+   ]
+  },
+  {
+   "code": "portals",
+   "name": "Property portals",
+   "meaning": "The websites where buyers and tenants find the agency's listings, such as Rightmove.",
+   "other_names": [
+    "portals",
+    "listing portals"
+   ]
+  },
+  {
+   "code": "id_checks",
+   "name": "ID checks",
+   "meaning": "The service that checks the identity of each vendor, landlord and buyer, and checks for money laundering, as the agency must before it acts for them.",
+   "other_names": [
+    "AML checks",
+    "anti-money-laundering checks",
+    "KYC"
+   ]
+  },
+  {
+   "code": "e_signing",
+   "name": "E-signing",
+   "meaning": "The service that sends terms of business, tenancy agreements and other documents to be signed online. Many CRMs include it.",
+   "other_names": [
+    "electronic signatures"
+   ],
+   "required": false
+  },
+  {
+   "code": "property_data",
+   "name": "Property data",
+   "meaning": "The service that gives sold prices, rents, yields and area data for valuations and market appraisals.",
+   "other_names": [
+    "comparables",
+    "market data"
+   ],
+   "required": false
+  },
+  {
+   "code": "accounting",
+   "name": "Accounting",
+   "meaning": "The software that keeps the agency's books, its bills and invoices, and its tax returns.",
+   "other_names": [
+    "bookkeeping"
+   ]
+  },
+  {
+   "code": "team_chat",
+   "name": "Team chat",
+   "meaning": "Where the agency's people and its agents post updates to each other. An agency may run without it.",
+   "other_names": [
+    "chat"
+   ],
+   "required": false
+  }
+ ],
+ "options": [
+  {
+   "id": "loop-estate-agency-software-uk",
+   "part": "crm",
+   "vendor": "Loop",
+   "product": "Estate Agency Software",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [
+    "sales",
+    "lettings"
+   ],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 100,
+     "note": "For the first user, billed monthly."
+    },
+    {
+     "unit": "user",
+     "amount": 50,
+     "note": "Each additional user, per month.",
+     "beyond": 1
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.loop.software/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "reapit-crm-uk",
+   "part": "crm",
+   "vendor": "Reapit",
+   "product": "Estate agency software",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: the site offers \"Request a demo\" and \"Speak to an expert\". Its /pricing page returns 404."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.reapit.com/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "alto-crm-uk",
+   "part": "crm",
+   "vendor": "Alto",
+   "product": "Estate agency software",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: the pricing page asks you to book a demo or call."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.altosoftware.co.uk/pricing/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "street-crm-uk",
+   "part": "crm",
+   "vendor": "Street.co.uk",
+   "product": "Estate agency software",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: the pricing page asks you to book a free demo with sales."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.street.co.uk/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "jupix-crm-uk",
+   "part": "crm",
+   "vendor": "Jupix",
+   "product": "Estate agency software",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: the site offers \"Book a demo\" or a phone call."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://jupix.com/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "rightmove-membership-uk",
+   "part": "portals",
+   "vendor": "Rightmove",
+   "product": "Agent membership",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: membership is discussed on a call after the \"Get in touch\" form."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.rightmove.co.uk/advertise-with-us",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "zoopla-packages-uk",
+   "part": "portals",
+   "vendor": "Zoopla",
+   "product": "Agent packages (Core, Listing, Instruction, Complete)",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [
+    "sales",
+    "lettings"
+   ],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published for any package: each says \"Enquire now\", or call sales."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://business.zoopla.co.uk/packages",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "onthemarket-membership-uk",
+   "part": "portals",
+   "vendor": "OnTheMarket",
+   "product": "Agent membership",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: the page links to \"Become a member\", a contact form."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.onthemarket.com/agents/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "thirdfort-essentials-uk",
+   "part": "id_checks",
+   "vendor": "Thirdfort",
+   "product": "Essentials (estate agents)",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [
+    "sales",
+    "lettings"
+   ],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 83,
+     "from": true,
+     "note": "Platform fee, \"From £83 a month\", 12-month contract."
+    },
+    {
+     "unit": "quote",
+     "note": "Checks are paid with credits bought on top; the page publishes no credit price."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://thirdfort.com/pricing/estate-agents/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "thirdfort-compliance-uk",
+   "part": "id_checks",
+   "vendor": "Thirdfort",
+   "product": "Compliance (estate agents)",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [
+    "sales",
+    "lettings"
+   ],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: \"Contact us\"."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://thirdfort.com/pricing/estate-agents/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "credas-gateway-uk",
+   "part": "id_checks",
+   "vendor": "Credas",
+   "product": "Gateway",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 5
+   },
+   "branches": {
+    "min": 1,
+    "max": 1
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: monthly billing with one flat fee per search, figure not given; \"Speak to our sales team\"."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.credas.com/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "credas-entry-uk",
+   "part": "id_checks",
+   "vendor": "Credas",
+   "product": "ENTRY",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: monthly billing with volume discounts, charged on completion; \"Speak to our sales team\"."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.credas.com/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "smartsearch-basic-uk",
+   "part": "id_checks",
+   "vendor": "SmartSearch",
+   "product": "Basic",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: priced on an annual credit commitment \"tailored to your business\"; no pay-as-you-go."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.smartsearch.com/product/pricing-page",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "smartsearch-standard-uk",
+   "part": "id_checks",
+   "vendor": "SmartSearch",
+   "product": "Standard",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: priced on an annual credit commitment \"tailored to your business\"; no pay-as-you-go."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.smartsearch.com/product/pricing-page",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "docusign-real-estate-starter-uk",
+   "part": "e_signing",
+   "vendor": "DocuSign",
+   "product": "Real Estate Starter",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 1
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "year",
+     "amount": 96,
+     "note": "£8 a month, billed annually upfront; 5 envelopes a month."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://ecom.docusign.com/en-GB/plans-and-pricing/real-estate",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "docusign-real-estate-uk",
+   "part": "e_signing",
+   "vendor": "DocuSign",
+   "product": "Real Estate",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 5
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "user",
+     "amount": 20,
+     "note": "Per user per month, £240 per user billed annually upfront; 100 envelopes per user per year."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://ecom.docusign.com/en-GB/plans-and-pricing/real-estate",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "docusign-standard-uk",
+   "part": "e_signing",
+   "vendor": "DocuSign",
+   "product": "Standard",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 50
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "user",
+     "amount": 24,
+     "note": "Per user per month on an annual commitment (£288), billed monthly; 100 envelopes per user per year."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://ecom.docusign.com/en-GB/plans-and-pricing/esignature",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "dropbox-sign-essentials-uk",
+   "part": "e_signing",
+   "vendor": "Dropbox Sign",
+   "product": "Essentials",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "The UK page publishes this plan in USD only ($15 USD a month, $180 USD billed yearly); no GBP price."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://sign.dropbox.com/en-GB/products/dropbox-sign/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "dropbox-sign-standard-uk",
+   "part": "e_signing",
+   "vendor": "Dropbox Sign",
+   "product": "Standard",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 2,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "The UK page publishes this plan in USD only ($25 USD per user a month, starting at $600 USD billed yearly); no GBP price."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://sign.dropbox.com/en-GB/products/dropbox-sign/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "yoti-esignatures-uk",
+   "part": "e_signing",
+   "vendor": "Yoti Sign",
+   "product": "eSignatures",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 30,
+     "note": "Minimum monthly fee after a 14-day free trial; the page gives no envelope price."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://yoti.com/business/esignatures",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "propertydata-standard-uk",
+   "part": "property_data",
+   "vendor": "PropertyData",
+   "product": "Standard",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 24,
+     "note": "Billed monthly, rolling, no contract; 50 credits a month; or £259 a year: billed yearly (£21.58 a month)."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://propertydata.co.uk/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "propertydata-pro-uk",
+   "part": "property_data",
+   "vendor": "PropertyData",
+   "product": "Pro",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 35,
+     "note": "Billed monthly, rolling, no contract; 80 credits a month; or £378 a year: billed yearly (£31.50 a month)."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://propertydata.co.uk/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "propertydata-unlimited-uk",
+   "part": "property_data",
+   "vendor": "PropertyData",
+   "product": "Unlimited",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 60,
+     "note": "Billed monthly, rolling, no contract; unlimited credits; or £648 a year: billed yearly (£54 a month)."
+    },
+    {
+     "unit": "user",
+     "amount": 25,
+     "note": "Each additional user, per month (£270 a year).",
+     "beyond": 1
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://propertydata.co.uk/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "sprift-single-licence-uk",
+   "part": "property_data",
+   "vendor": "Sprift",
+   "product": "Single licence",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 1
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 79,
+     "from": true,
+     "note": "12-month term. The same page also shows \"From £89 per month\" for a self-employed agent licence."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.sprift.com/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "sprift-team-or-branch-uk",
+   "part": "property_data",
+   "vendor": "Sprift",
+   "product": "Team or branch",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [
+    "sales",
+    "lettings"
+   ],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "quote",
+     "note": "No price published: \"Quoted to your team\", priced per branch on users and search allowance."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.sprift.com/pricing",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "xero-grow-uk",
+   "part": "accounting",
+   "vendor": "Xero",
+   "product": "Grow",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 39,
+     "note": "Regular price; new UK customers get 90% off for the first 6 months (£3.90 a month)."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.xero.com/uk/pricing-plans/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "xero-comprehensive-uk",
+   "part": "accounting",
+   "vendor": "Xero",
+   "product": "Comprehensive",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 55,
+     "note": "Regular price; new UK customers get 90% off for the first 6 months (£5.50 a month)."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.xero.com/uk/pricing-plans/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "xero-ultimate-uk",
+   "part": "accounting",
+   "vendor": "Xero",
+   "product": "Ultimate",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 70,
+     "note": "Regular price; new UK customers get 90% off for the first 6 months (£7 a month)."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.xero.com/uk/pricing-plans/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "quickbooks-simple-start-uk",
+   "part": "accounting",
+   "vendor": "QuickBooks",
+   "product": "Simple Start",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 1
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 18,
+     "note": "Billed monthly, regular price (90% off for the first 6 months in the current offer); or £194.4 a year: billed annually, regular price (90% off the first year in the current offer, £19.44)."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://quickbooks.intuit.com/uk/pricing/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "quickbooks-essentials-uk",
+   "part": "accounting",
+   "vendor": "QuickBooks",
+   "product": "Essentials",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 3
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 40,
+     "note": "Billed monthly, regular price (90% off for the first 6 months in the current offer); or £432 a year: billed annually, regular price (90% off the first year in the current offer, £43.20)."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://quickbooks.intuit.com/uk/pricing/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "quickbooks-plus-uk",
+   "part": "accounting",
+   "vendor": "QuickBooks",
+   "product": "Plus",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 5
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 60,
+     "note": "Billed monthly, regular price (90% off for the first 6 months in the current offer); or £648 a year: billed annually, regular price (90% off the first year in the current offer, £64.80)."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://quickbooks.intuit.com/uk/pricing/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "freeagent-limited-company-uk",
+   "part": "accounting",
+   "vendor": "FreeAgent",
+   "product": "Limited company",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "month",
+     "amount": 33,
+     "note": "Billed monthly, regular price; 50% off the first 6 months (£16.50); or £330 a year: billed annually, regular price; 50% off the first year (£165)."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.freeagent.com/pricing/",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false,
+   "note": "For a limited company. FreeAgent's plans for a sole trader and for a partnership or LLP cost less, on the same page."
+  },
+  {
+   "id": "slack-pro-uk",
+   "part": "team_chat",
+   "vendor": "Slack",
+   "product": "Pro",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "user",
+     "amount": 7,
+     "note": "Per user per month, paying monthly (50% off for three months in the current offer, £3.50); or £5.75 a user a month: per user per month, paying annually."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://slack.com/intl/en-gb/pricing",
+   "connector": "slack",
+   "sign_up": "Sign-up: Slack",
+   "referral_fee": false
+  },
+  {
+   "id": "slack-business-plus-uk",
+   "part": "team_chat",
+   "vendor": "Slack",
+   "product": "Business+",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": null
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "user",
+     "amount": 14.4,
+     "note": "Per user per month, paying monthly (50% off for three months in the current offer, £7.20); or £12 a user a month: per user per month, paying annually."
+    }
+   ],
+   "tax": "The vendor's page does not say whether its prices include VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://slack.com/intl/en-gb/pricing",
+   "connector": "slack",
+   "sign_up": "Sign-up: Slack",
+   "referral_fee": false
+  },
+  {
+   "id": "microsoft-teams-essentials-uk",
+   "part": "team_chat",
+   "vendor": "Microsoft",
+   "product": "Teams Essentials",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 300
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "user",
+     "amount": 3.1,
+     "note": "Per user per month, paid yearly (annual subscription, auto-renews)."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.microsoft.com/en-gb/microsoft-teams/compare-microsoft-teams-business-options",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "microsoft-teams-365-business-basic-uk",
+   "part": "team_chat",
+   "vendor": "Microsoft",
+   "product": "Microsoft 365 Business Basic",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 300
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "user",
+     "amount": 5.4,
+     "note": "Per user per month, paid yearly (annual subscription, auto-renews); includes Teams."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.microsoft.com/en-gb/microsoft-teams/compare-microsoft-teams-business-options",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  },
+  {
+   "id": "microsoft-teams-365-business-standard-copilot-uk",
+   "part": "team_chat",
+   "vendor": "Microsoft",
+   "product": "Microsoft 365 Business Standard with Copilot",
+   "regions": [
+    "UK"
+   ],
+   "currency": "GBP",
+   "services": [],
+   "users": {
+    "min": 1,
+    "max": 300
+   },
+   "branches": {
+    "min": 1,
+    "max": null
+   },
+   "costs": [
+    {
+     "unit": "user",
+     "amount": 18.1,
+     "note": "Per user per month, paid yearly (annual subscription, auto-renews); includes Teams."
+    }
+   ],
+   "tax": "Prices exclude VAT.",
+   "read_on": "2026-11-30",
+   "source": "https://www.microsoft.com/en-gb/microsoft-teams/compare-microsoft-teams-business-options",
+   "connector": null,
+   "sign_up": null,
+   "referral_fee": false
+  }
+ ]
+}

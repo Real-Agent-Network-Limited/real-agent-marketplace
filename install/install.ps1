@@ -2,25 +2,25 @@
 # install.sh for macOS.
 #
 #   powershell -ExecutionPolicy Bypass -File install.ps1 <marketplace> --owner [--folder <folder>]
-#   powershell -ExecutionPolicy Bypass -File install.ps1 <marketplace> --email <email> [okb setup's other options]
+#   powershell -ExecutionPolicy Bypass -File install.ps1 <marketplace> --email <email> [real-agent setup's other options]
 #
 # <marketplace> is Real Agent's public marketplace, as `claude plugin marketplace add` takes it: a GitHub owner/repo,
 # a git or https address, or a folder. Real Agent gives it with this script.
 #
-# It installs each program the okb plugin uses that is missing, with winget, and Node.js 26 with nodejs.org's
+# It installs each program the knowledge-base plugin uses that is missing, with winget, and Node.js 26 with nodejs.org's
 # installer. It downloads whisper.cpp's whisper-bin-x64.zip and its model, ggml-base.bin, to %LOCALAPPDATA%\okb\whisper.
 # It prints one line for each: installed, already there, or failed with the command to run by hand. It refreshes its
-# own PATH after each install. It then adds the marketplace, or brings one already there up to date, installs the okb
-# plugin with whisper.cpp's paths in its settings, then the real-agent and business-analyst plugins, or updates each one
-# already there, and runs the okb plugin's `okb.mjs setup` with the
-# options given. okb setup makes the person's folder, %USERPROFILE%\real-agent unless --folder names another, signs in as
-# --email, and runs okb sync, which installs the firm's own release of its plugins in place of the public copy.
+# own PATH after each install. It then adds the marketplace, turns on Claude Code's automatic updates for it, installs
+# the knowledge-base plugin with whisper.cpp's paths in its settings, then the assistant and business-analyst plugins, and runs the
+# knowledge-base plugin's `real-agent.mjs setup` with the options given. real-agent setup makes the person's folder, %USERPROFILE%\real-agent unless
+# --folder names another, signs in as --email, and runs real-agent sync, which installs the firm's own release of its
+# plugins in place of the public copy.
 #
-# --owner is the firm's owner's first run, before the firm has a Supabase project. okb setup --owner --folder-only makes the folder
+# --owner is the firm's owner's first run, before the firm has a Supabase project. real-agent setup --owner --folder-only makes the folder
 # and names the business analyst, business-analyst:business-analyst, as its agent, and neither signs in nor runs
-# okb sync. It ends: "Start a new Code session on <folder>, and type: Set up Real Agent".
+# real-agent sync. It ends: "Start a new Code session on <folder>, and type: Set up Real Agent".
 #
-# This script never asks for or keeps a password. okb setup's sign-in asks for the person's password at its own
+# This script never asks for or keeps a password. real-agent setup's sign-in asks for the person's password at its own
 # prompt. Windows asks once to approve the installs that need an administrator. A folder already signed in keeps its
 # password: --new-password is left out for it. Run it again to carry on from where it stopped: each step already done
 # says so. Each program's own output goes to the log, %TEMP%\okb-install.log.
@@ -34,7 +34,7 @@ if ($args.Count -lt 1 -or "$($args[0])" -eq '' -or "$($args[0])".StartsWith('-')
 $Marketplace = "$($args[0])"
 $Rest = @($args | Select-Object -Skip 1 | ForEach-Object { "$_" })
 
-# okb setup's options, with the folder it sets up. --email, or --owner with no other option, is checked here, before
+# real-agent setup's options, with the folder it sets up. --email, or --owner with no other option, is checked here, before
 # any install.
 $Folder = $null; $Email = $null; $Owner = $false
 [string[]]$Options = @()
@@ -60,9 +60,9 @@ if (-not $Folder -or $Folder.StartsWith('-')) { $Folder = Join-Path $HOME 'real-
 
 # The name of Real Agent's marketplace in Claude Code, which each plugin's id ends with.
 $MarketplaceName = 'real-agent'
-$Plugins = @('okb', 'real-agent', 'business-analyst')
+$Plugins = @('knowledge-base', 'assistant', 'business-analyst')
 
-# Each download, pinned, with its SHA-256. A test checks Node.js's line against the okb plugin's project.json.
+# Each download, pinned, with its SHA-256. A test checks Node.js's line against the knowledge-base plugin's project.json.
 $NodeVersion = '26.12.0'
 $NodeMsi = @{
   x64   = @{ Url = "https://nodejs.org/dist/v$NodeVersion/node-v$NodeVersion-x64.msi"; Sha256 = 'dd72e3693abed70b7cb5c528dc6eaa46e628a25cd82319fb2c1ccb4462cce633' }
@@ -348,9 +348,23 @@ if ($Failed -contains "Real Agent's marketplace") {
   exit 1
 }
 
-# The okb plugin finds whisper.cpp on Windows only by its settings, so they name this script's copy.
+# Claude Code updates a third-party marketplace's plugins in the background only with autoUpdate on the marketplace's
+# extraKnownMarketplaces entry in its settings.json, in CLAUDE_CONFIG_DIR or ~/.claude. This sets it with install.sh's
+# AUTO_UPDATE_JS, which holds no quote character, since Windows PowerShell drops double quotes on node's command line.
+# It keeps every other setting, and leaves a settings.json that is not a readable JSON object as it is.
+$AutoUpdateJs = 'const fs=require(`fs`),p=require(`path`),d=process.env.CLAUDE_CONFIG_DIR||p.join(require(`os`).homedir(),`.claude`),f=p.join(d,`settings.json`),r=x=>fs.existsSync(x)?JSON.parse(fs.readFileSync(x,`utf8`)):{};let s,k;try{s=r(f)}catch{}if(!s||typeof s!==`object`||Array.isArray(s)){console.log(`unreadable`);process.exit(1)}try{k=r(p.join(d,`plugins`,`known_marketplaces.json`))[`real-agent`]}catch{}const m=s.extraKnownMarketplaces??={};if(m[`real-agent`]?.autoUpdate===true){console.log(`already`);process.exit(0)}m[`real-agent`]={source:k?.source??{source:`github`,repo:`Real-Agent-Network-Limited/real-agent-marketplace`},...m[`real-agent`],autoUpdate:true};fs.mkdirSync(d,{recursive:true});fs.writeFileSync(f,JSON.stringify(s,null,2)+`\n`);console.log(`on`)'
+$ClaudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
+$autoUpdate = "$(& (Find-Node26) -e $AutoUpdateJs 2>$null)".Trim()
+switch ($autoUpdate) {
+  'on' { Write-Host "Automatic updates for Real Agent's plugins: turned on" }
+  'already' { Write-Host "Automatic updates for Real Agent's plugins: already on" }
+  'unreadable' { Write-Host "Automatic updates for Real Agent's plugins: not turned on, as $(Join-Path $ClaudeDir 'settings.json') is not readable JSON, so it is left as it is. Fix it, then run this again" }
+  default { Write-Host "Automatic updates for Real Agent's plugins: not turned on. The log is $Log" }
+}
+
+# The knowledge-base plugin finds whisper.cpp on Windows only by its settings, so they name this script's copy.
 if ((Test-Path $WhisperCli) -and (Test-Path $Model)) {
-  & claude plugin install "okb@$MarketplaceName" --config "whisper_cli=$WhisperCli" --config "whisper_model=$Model" *>&1 | ForEach-Object { Write-Log "$_" }
+  & claude plugin install "knowledge-base@$MarketplaceName" --config "whisper_cli=$WhisperCli" --config "whisper_model=$Model" *>&1 | ForEach-Object { Write-Log "$_" }
 }
 foreach ($plugin in $Plugins) {
   $label = "The $plugin plugin"
@@ -372,9 +386,9 @@ if ($Failed | Where-Object { $_ -like 'The * plugin' }) {
   exit 1
 }
 
-$Okb = Join-Path (Find-MarketplaceFolder) 'plugins\okb\cli\okb.mjs'
+$Okb = Join-Path (Find-MarketplaceFolder) 'plugins\knowledge-base\cli\real-agent.mjs'
 if (-not (Test-Path $Okb)) {
-  Write-Host "Real Agent's marketplace holds no okb.mjs at $Okb. Check its address with Real Agent. The log is $Log."
+  Write-Host "Real Agent's marketplace holds no real-agent.mjs at $Okb. Check its address with Real Agent. The log is $Log."
   exit 1
 }
 
@@ -385,10 +399,10 @@ foreach ($option in $Options) {
     Write-Host "$Folder is already signed in, so your password stays as it is."
   } else { $Setup += $option }
 }
-# The owner's folder alone: the business analyst gives the owner okb setup --owner, which sets Real Agent up, once the
+# The owner's folder alone: the business analyst gives the owner real-agent setup --owner, which sets Real Agent up, once the
 # owner has a Supabase account.
 if ($Owner) { $Setup += '--folder-only' }
 $node = Find-Node26
-Write-Host 'Setting up your folder with okb setup.'
+Write-Host 'Setting up your folder with real-agent setup.'
 & $node $Okb setup --folder $Folder @Setup
 exit $LASTEXITCODE
