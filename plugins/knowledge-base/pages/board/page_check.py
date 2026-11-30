@@ -197,6 +197,28 @@ def run_browser(found, switches, timeout, grace=5):
     return process.returncode
 
 
+LOGO_SLOT = "<!-- brand-logo -->"
+
+
+def dress(page):
+    """The page in the brand the knowledge-base plugin gives in OKB_PAGE_BRAND, a JSON file of its style and its logo: the
+    style after the page's own, so its values win, and the logo in the shell's logo slot. Without it, the page as drawn."""
+    path = os.environ.get("OKB_PAGE_BRAND")
+    brand = None
+    if path:
+        with open(path, encoding="utf-8") as source:
+            brand = json.load(source)
+        if not isinstance(brand, dict) or not isinstance(brand.get("style"), str) or not isinstance(brand.get("logo"), str):
+            raise SystemExit("the brand file holds no style and logo; no page was drawn")
+    if LOGO_SLOT not in page or "</head>" not in page:
+        raise ValueError("the page's shell has no logo slot or no </head>")
+    if not brand:
+        return page.replace(LOGO_SLOT, "", 1)
+    at = page.index("</head>")
+    page = page[:at] + f"<style data-brand-style=\"1\">\n{brand['style']}</style>" + page[at:]
+    return page.replace(LOGO_SLOT, brand["logo"], 1)
+
+
 def companions(page_path):
     stem = page_path[:-5] if page_path.lower().endswith(".html") else page_path
     return stem + ".outline.md", stem + ".png"
@@ -238,8 +260,9 @@ def picture(page_path, height, fragment=""):
     clear(png)
     try:
         # The two keychain switches keep the browser off the macOS keychain, whose dialog a home
-        # folder without one raises, as the real-agent command's tests give it.
-        run_browser(found, ["--disable-gpu", "--hide-scrollbars", "--no-first-run",
+        # folder without one raises, as the real-agent command's tests give it. Reduced motion shows the
+        # page as it stands once it has opened, such as Real Agent's mark whole rather than as it assembles.
+        run_browser(found, ["--disable-gpu", "--hide-scrollbars", "--no-first-run", "--force-prefers-reduced-motion",
                             "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic",
                             f"--window-size=1600,{height}",
                             "--virtual-time-budget=8000", f"--screenshot={os.path.abspath(png)}", url], timeout=90)

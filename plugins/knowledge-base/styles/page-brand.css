@@ -11,3 +11,7 @@ figure img { border-color: var(--brand-rule); }
 a { color: var(--brand-accent-text); }
 .brand-logo { display: block; height: 12mm; width: auto; max-width: 60mm; object-fit: contain; margin: 0 0 4mm; }
 @media print { th, .state { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+/* Real Agent's mark, where the firm gives no logo: its dots in the ink, the ring in the colour on the accent, and the lime dot. */
+svg.brand-mark { width: 12mm; height: 12mm; }
+.brand-mark .f { fill: var(--brand-ink); }
+.brand-mark .s { fill: var(--brand-on-accent); stroke: var(--brand-ink); }

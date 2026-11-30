@@ -1,0 +1,22 @@
+/* mark animation: brand/real-agent/mark.css, copied whole into site/styles.css, workers/connector/sign-in/sign-in.css and
+   workers/connector/chat/chat.css, which the stand-in checks. Real Agent's mark assembles once as a page opens, as the
+   setup page's and the Help Desk's waiting marks do: the fifteen dots grow into place one after another, then the ring and
+   the lit dot. After that the lit dot breathes, softly and slowly. Only transform and opacity move, so nothing around the
+   mark shifts. With reduced motion, the mark is whole and still. */
+@media (prefers-reduced-motion: no-preference) {
+  .mark .f circle, .mark > .s, .mark > circle:last-child { transform-box: fill-box; transform-origin: center; }
+  .mark .f circle { animation: mark-in .6s cubic-bezier(.2, .8, .2, 1) both; }
+  .mark .f circle:nth-child(1) { animation-delay: .05s; } .mark .f circle:nth-child(2) { animation-delay: .09s; }
+  .mark .f circle:nth-child(3) { animation-delay: .13s; } .mark .f circle:nth-child(4) { animation-delay: .17s; }
+  .mark .f circle:nth-child(5) { animation-delay: .21s; } .mark .f circle:nth-child(6) { animation-delay: .25s; }
+  .mark .f circle:nth-child(7) { animation-delay: .29s; } .mark .f circle:nth-child(8) { animation-delay: .33s; }
+  .mark .f circle:nth-child(9) { animation-delay: .37s; } .mark .f circle:nth-child(10) { animation-delay: .41s; }
+  .mark .f circle:nth-child(11) { animation-delay: .45s; } .mark .f circle:nth-child(12) { animation-delay: .49s; }
+  .mark .f circle:nth-child(13) { animation-delay: .53s; } .mark .f circle:nth-child(14) { animation-delay: .57s; }
+  .mark .f circle:nth-child(15) { animation-delay: .61s; }
+  .mark > .s { animation: mark-in .7s cubic-bezier(.2, .8, .2, 1) .7s both; }
+  .mark > circle:last-child { animation: mark-in .7s cubic-bezier(.2, .8, .2, 1) .8s both, mark-lit 4s ease-in-out 1.5s infinite; }
+}
+@keyframes mark-in { from { transform: scale(0); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes mark-lit { 0%, 100% { transform: none; opacity: 1; } 50% { transform: scale(.72); opacity: .7; } }
+/* end mark animation */

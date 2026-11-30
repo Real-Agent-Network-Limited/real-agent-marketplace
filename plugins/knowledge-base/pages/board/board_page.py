@@ -61,6 +61,7 @@ def main():
     data["purpose"] = purpose
     data["open_row"] = page_check.opening_row(data)
     page = fill_shell(open(SHELL, encoding="utf-8").read(), data["plan"]["title"], data)
+    page = page_check.dress(page)
     with open(page_path, "w", encoding="utf-8", newline="\n") as out:
         out.write(page)
     checked = page_check.check_board(page_path, data)

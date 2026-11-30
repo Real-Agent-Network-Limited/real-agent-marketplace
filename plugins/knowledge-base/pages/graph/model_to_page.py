@@ -119,6 +119,7 @@ def main():
             raise SystemExit("the earlier version is of another model; no page was drawn")
         changed = smp.changes(earlier["payload"], record["payload"])
     page = render(record, open(SHELL, encoding="utf-8").read(), changed)
+    page = page_check.dress(page)
     with open(page_path, "w", encoding="utf-8", newline="\n") as out:
         out.write(page)
     counted = "" if changed is None else f"; {len(changed)} states added, removed or changed since version {earlier['version_number']}"

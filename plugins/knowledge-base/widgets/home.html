@@ -30,6 +30,11 @@ button.hc-row:first-child { border-top: 0; }
 .hc-cta.main { background: var(--brand-accent); color: var(--brand-on-accent); border-color: var(--brand-accent); }
 .hc-cta:disabled { opacity: 0.5; cursor: default; }
 .hc-said:not(:empty) { margin-top: 12px; }
+.hc-first { background: var(--brand-surface); padding: 14px 16px; }
+.hc-first[hidden] { display: none; }
+.hc-first p { margin: 0 0 12px; }
+.hc-first .hc-first-said { margin: 10px 0 0; color: var(--brand-muted); }
+.hc-first .hc-first-said:empty { display: none; }
 .hc-form { display: grid; gap: 10px; background: var(--brand-surface); padding: 14px 16px; }
 .hc-form label { display: grid; gap: 4px; font-size: 13px; color: var(--brand-muted); }
 .hc-in { font: inherit; font-size: 14px; color: var(--brand-ink); background: transparent; border: 1px solid var(--brand-rule); border-radius: 0; padding: 8px 10px; width: 100%; }
@@ -53,6 +58,7 @@ button.hc-row:first-child { border-top: 0; }
     <p class="hc-hello" id="hc-title"></p>
     <p class="hc-day" id="hc-day"></p>
   </div>
+  <div class="hc-first" id="hc-first" hidden></div>
   <div class="hc-stats" id="hc-stats"></div>
   <div>
     <div class="hc-tabs" role="tablist" id="hc-tabs"></div>
@@ -86,8 +92,25 @@ function drawCounts(h) {
     return '<div class="hc-stat"><b>' + esc(c.n) + "</b><span>" + esc(c.name) + "</span></div>";
   }).join("");
 }
+// An administrator whose firm has no workflow written down sees the offer to write down the first. Its button sends the
+// card's ask to Claude as the person's own message, which starts the routine interview. Where Claude takes no message
+// from a card, it says what to type.
+function drawFirst(h) {
+  var f = document.getElementById("hc-first");
+  if (!h.first) { f.hidden = true; f.innerHTML = ""; return; }
+  f.innerHTML = "<p>" + esc(h.first.line) + '</p><button type="button" class="hc-cta main" data-first="1">' + esc(h.first.button) + '</button><p class="hc-line hc-first-said"></p>';
+  f.hidden = false;
+}
+function startFirst(el) {
+  el.disabled = true;
+  var said = document.querySelector(".hc-first-said"), ask = home.first.ask;
+  ready.then(function () { return request("ui/message", { role: "user", content: [{ type: "text", text: ask }] }); })
+    .then(function (r) { if (r && r.isError) throw new Error("refused"); said.textContent = "Asked Claude: " + ask; })
+    .catch(function () { el.disabled = false; said.textContent = "Type this to Claude: " + ask; });
+}
 function drawHome(h) {
   home = h;
+  drawFirst(h);
   drawCounts(h);
   document.getElementById("hc-tabs").innerHTML = h.tabs.map(function (t, i) {
     return '<button type="button" class="hc-tab" role="tab" data-tab="' + i + '">' + esc(t.name) + "<i>" + esc(t.count) + "</i></button>";
@@ -107,6 +130,7 @@ function refresh() {
     if (r.isError || !r.structuredContent) return;
     var h = r.structuredContent;
     home = h;
+    if (!h.first) drawFirst(h);
     drawCounts(h);
     h.tabs.forEach(function (t, i) {
       var tab = document.querySelectorAll(".hc-tab")[i], rows = document.querySelector('.hc-panel[data-panel="' + i + '"] .hc-rows');
@@ -270,6 +294,7 @@ function move(tab, t, m, note) {
 document.getElementById("hc").addEventListener("click", function (e) {
   var el = e.target.closest && e.target.closest("button");
   if (!el || !home) return;
+  if (el.dataset.first) return startFirst(el);
   if (el.classList.contains("hc-tab")) return showTab(Number(el.dataset.tab));
   if (el.dataset.open) return openTask(Number(el.dataset.tab), el.dataset.open);
   if (el.dataset.button) return press(Number(el.dataset.tab), el.dataset.button);

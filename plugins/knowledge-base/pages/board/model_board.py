@@ -271,6 +271,7 @@ def main():
         if slot not in page:
             raise ValueError(f"model-board-shell.html has no {slot}")
         page = page.replace(slot, value)
+    page = page_check.dress(page)
     with open(args.page, "w", encoding="utf-8", newline="\n") as out:
         out.write(page)
     checked = page_check.check_model_board(args.page, data)

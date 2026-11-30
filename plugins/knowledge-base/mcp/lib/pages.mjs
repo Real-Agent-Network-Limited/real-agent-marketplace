@@ -8,10 +8,14 @@
 // of Real Agent's routines with its settings filled from the profile, both from lib/stack.mjs.
 // `check_text` runs the humanizer plugin's checks, copied beside this file, on a text there. `copy_samples` copies
 // the check skill's samples into the folder.
-// `draw_reference`, `draw_sop`, `report_page` and `embed_pictures` with style deck take the firm's brand, read with
-// readBrand each time, from the knowledge-base plugin's styles/: the brand's --brand- properties, then the kind's stylesheet, after
-// the page's own style, with the brand's logo. With no Brand record, no sign-in or no grant, the page is plain. Each
-// gives look, brand or plain.
+// Every page the tools draw or write takes the firm's brand, read with readBrand each time, from the knowledge-base
+// plugin's styles/: the brand's --brand- properties, then the kind's stylesheet, after the page's own style, with the brand's
+// logo. That is `draw_state_machine`, `draw_graph`, `draw_board` and `draw_search`, which a person reads on screen, and
+// `draw_reference`, `draw_sop`, `report_page` and `embed_pictures` with style deck, which are printed. With no Brand
+// record, no sign-in or no grant, the page takes Real Agent's own look from tokens.css, as the connector's cards do, and a
+// page whose firm gives no logo takes Real Agent's mark, styles/mark.svg, which a page read on screen animates with
+// styles/mark.css. Each gives look:
+// brand or real-agent.
 // The MCP server and the real-agent command both make them with createTools.
 import { execFile } from "node:child_process";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -20,8 +24,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { check as humanizerCheck } from "./humanizer-checks.mjs";
-import { logoHtml, printStyle } from "./brand.mjs";
-import { fillMasterLists, fillRoutine, fitStack } from "./stack.mjs";
+import { logoHtml, printStyle, realAgentBrand, screenStyle } from "./brand.mjs";
+import { catalogueOf, fillMasterLists, fillRoutine, fitStack } from "./stack.mjs";
 
 const SKILLS = fileURLToPath(new URL("../../skills/", import.meta.url));
 // The board's and graph's scripts and shells, which stay with the plugin while their skills are served by Real Agent's connector.
@@ -29,6 +33,12 @@ const PAGES = fileURLToPath(new URL("../../pages/", import.meta.url));
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 // The brand's stylesheets: tokens.css and one for each kind of card or page.
 const STYLES = fileURLToPath(new URL("../../styles/", import.meta.url));
+// Real Agent's own look, a page's where the firm gives no brand, and its mark, where the firm gives no logo.
+const REAL_AGENT = realAgentBrand(readFileSync(join(STYLES, "tokens.css"), "utf-8"));
+const MARK = readFileSync(join(STYLES, "mark.svg"), "utf-8").trim();
+const MARK_CSS = readFileSync(join(STYLES, "mark.css"), "utf-8").trim();
+// The scripts that take the brand as --brand: the print skill's. The drawing scripts take it from OKB_PAGE_BRAND.
+const PRINTED = new Set(["reference_page.py", "sop_page.py", "report_page.py"]);
 // The folder each script is in: the board's and graph's in pages/, print's and code's in their skills.
 const SCRIPT_DIR = { "graph_page.py": join(PAGES, "graph"), "search_page.py": join(PAGES, "graph"), "plan_graph.py": join(PAGES, "graph"), "model_to_page.py": join(PAGES, "graph"),
   "page_to_model.py": join(PAGES, "graph"), "board_page.py": join(PAGES, "board"), "model_board.py": join(PAGES, "board"),
@@ -75,7 +85,7 @@ const NO_FOLDER = "No agent folder is set for the knowledge-base plugin. The per
 export const TOOLS = [
   {
     name: "draw_graph",
-    description: "Draw a graph page. For a plan, give the pages okb_get_progress wrote, as draw_board takes them: the graph is drawn from the same plan model as the board, each part of the plan a group in index order, each activity a node carrying its index. For any other model record, give the file okb_get_record wrote: nodes are grouped by type, or by the attribute named in group_by, and a node's index attribute sets its reference and order. Every path is a full path directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before giving the page to the person. Returns the page's path and size, the counts, outline_file, picture_file and the number of findings, never the page's content.",
+    description: "Draw a graph page. For a plan, give the pages okb_get_progress wrote, as draw_board takes them: the graph is drawn from the same plan model as the board, each part of the plan a group in index order, each activity a node carrying its index. For any other model record, give the file okb_get_record wrote: nodes are grouped by type, or by the attribute named in group_by, and a node's index attribute sets its reference and order. Every path is a full path directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before giving the page to the person. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it takes Real Agent's look and mark. Returns the page's path and size, the counts, outline_file, picture_file, the number of findings and look, brand or real-agent, never the page's content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -91,7 +101,7 @@ export const TOOLS = [
   },
   {
     name: "draw_search",
-    description: "Draw a page that shows how a file search found its answer, from the search's own result file: best one from a file-search call with explain true. Each hit is a card, the reference hits first, naming the ways that found it with their ranks and its similarity. Its passage shows the question's words marked in yellow, each measured sentence shaded blue by its similarity to the question, and each entity the graph walk reached underlined in green. A green panel plays the graph walk step by step, from its starting points to the hits. Every path is a full path directly inside the agent folder, and the page is a new file there; nothing is replaced. Without page_file, the page is the search file's name ending in .html. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before giving the page to the person. Returns the page's path and size, the counts, outline_file, picture_file and the number of findings, never the page's content.",
+    description: "Draw a page that shows how a file search found its answer, from the search's own result file: best one from a file-search call with explain true. Each hit is a card, the reference hits first, naming the ways that found it with their ranks and its similarity. Its passage shows the question's words marked in yellow, each measured sentence shaded blue by its similarity to the question, and each entity the graph walk reached underlined in green. A green panel plays the graph walk step by step, from its starting points to the hits. Every path is a full path directly inside the agent folder, and the page is a new file there; nothing is replaced. Without page_file, the page is the search file's name ending in .html. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before giving the page to the person. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it takes Real Agent's look and mark. Returns the page's path and size, the counts, outline_file, picture_file, the number of findings and look, brand or real-agent, never the page's content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -105,7 +115,7 @@ export const TOOLS = [
   },
   {
     name: "draw_board",
-    description: "Draw a board. For a plan, give the pages okb_get_progress wrote to files, every page read with the first page's cutoff and observed_at: the plan is the header, with its purpose statement under it, each part of the plan is a row, and each activity is a card in its state's column. For any other model record, such as an org chart or a contacts list, give the file okb_get_record wrote as record_file, with layout and by: each node is a card with its label, role and description, in rows. With layout group, there is one row per value of the node attribute named in by, in the order the nodes first give them; a place, such as a site, heads a column, and the cards linked to it sit under it, a card linked to places apart under each one. With layout level, there is one row per level of the relation named in by, such as reports to: each card sits under the card it points to, the levels scroll sideways as one, and each node outside the relation is a card above them, headed Beside the chart. A gap is a dashed card, and clicking a card shows its lines and evidence. Every path is a full path directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before giving the page to the person. Returns the page's path and size, the plan's title and the count of activities in each state, or the model's title and its counts of cards and rows, outline_file, picture_file and the number of findings, never the page's content.",
+    description: "Draw a board. For a plan, give the pages okb_get_progress wrote to files, every page read with the first page's cutoff and observed_at: the plan is the header, with its purpose statement under it, each part of the plan is a row, and each activity is a card in its state's column. For any other model record, such as an org chart or a contacts list, give the file okb_get_record wrote as record_file, with layout and by: each node is a card with its label, role and description, in rows. With layout group, there is one row per value of the node attribute named in by, in the order the nodes first give them; a place, such as a site, heads a column, and the cards linked to it sit under it, a card linked to places apart under each one. With layout level, there is one row per level of the relation named in by, such as reports to: each card sits under the card it points to, the levels scroll sideways as one, and each node outside the relation is a card above them, headed Beside the chart. A gap is a dashed card, and clicking a card shows its lines and evidence. Every path is a full path directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before giving the page to the person. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it takes Real Agent's look and mark. Returns the page's path and size, the plan's title and the count of activities in each state, or the model's title and its counts of cards and rows, outline_file, picture_file, the number of findings and look, brand or real-agent, never the page's content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -123,7 +133,7 @@ export const TOOLS = [
   },
   {
     name: "draw_state_machine",
-    description: "Draw a state machine page from a routine model record that okb_get_record wrote to a file. A routine model's nodes are routines, states, data, rules, actors and applications, whether it was made from a state machine page or written as a payload. Any other model is drawn with draw_graph. Both paths are full paths directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. With earlier_file, the outline ends with the changes from that version. Read both before giving the page to the person. Returns the page's path and size, outline_file, picture_file and the number of findings, never the page's content.",
+    description: "Draw a state machine page from a routine model record that okb_get_record wrote to a file. A routine model's nodes are routines, states, data, rules, actors and applications, whether it was made from a state machine page or written as a payload. Any other model is drawn with draw_graph. Both paths are full paths directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. With earlier_file, the outline ends with the changes from that version. Read both before giving the page to the person. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it takes Real Agent's look and mark. Returns the page's path and size, outline_file, picture_file, the number of findings and look, brand or real-agent, never the page's content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -151,7 +161,7 @@ export const TOOLS = [
   },
   {
     name: "draw_reference",
-    description: "Write the glossary, with its classes and relationships, or the data dictionary, as an A4 page ready for print_pdf, from the rows okb_get_reference returned to a file. Both paths are full paths directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before printing the page. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it is plain. Returns the page's path and size, the counts, outline_file, picture_file, the number of findings and look, brand or plain, never the page's content.",
+    description: "Write the glossary, with its classes and relationships, or the data dictionary, as an A4 page ready for print_pdf, from the rows okb_get_reference returned to a file. Both paths are full paths directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before printing the page. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it takes Real Agent's look and mark. Returns the page's path and size, the counts, outline_file, picture_file, the number of findings and look, brand or real-agent, never the page's content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -164,7 +174,7 @@ export const TOOLS = [
   },
   {
     name: "draw_sop",
-    description: "Write a standard operating procedure for one routine, as an A4 page ready for print_pdf, from its version in force, which okb_routine_in_force names: the version and its approval on the first page, then its purpose, its trigger, each of its states with who, what, the tool, the checks and its run attributes, the handovers, the exceptions, the drawn state machine and the glossary terms it uses. A version that is not the one in force is refused. Every path is a full path directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before printing the page. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it is plain. Returns the page's path and size, the counts, outline_file, picture_file, the number of findings and look, brand or plain, never the page's content.",
+    description: "Write a standard operating procedure for one routine, as an A4 page ready for print_pdf, from its version in force, which okb_routine_in_force names: the version and its approval on the first page, then its purpose, its trigger, each of its states with who, what, the tool, the checks and its run attributes, the handovers, the exceptions, the drawn state machine and the glossary terms it uses. A version that is not the one in force is refused. Every path is a full path directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before printing the page. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it takes Real Agent's look and mark. Returns the page's path and size, the counts, outline_file, picture_file, the number of findings and look, brand or real-agent, never the page's content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -181,7 +191,7 @@ export const TOOLS = [
   },
   {
     name: "report_page",
-    description: "Make an executive report's page from its Markdown, as the real-agent-project plugin's report skill describes, for print_pdf to print. Headings, paragraphs, lists, tables, bold, italic, code and links become the page's own, with no Markdown mark left. A figure block of the report skill's section 6, a line starting with <, passes through up to the next blank line. The report's first '# ' heading is its title, and the four header lines are given here. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it has the plain style. Each picture the report names beside it is put inside the page, so the page is one file. Both paths are full paths directly inside the agent folder, and the page is a new file there; nothing is replaced. A picture given with a folder, missing, or not a PNG, JPEG, GIF or WebP picture is refused, and nothing is written. Returns the page's path and size, the pictures it holds, and look, brand or plain.",
+    description: "Make an executive report's page from its Markdown, as the real-agent-project plugin's report skill describes, for print_pdf to print. Headings, paragraphs, lists, tables, bold, italic, code and links become the page's own, with no Markdown mark left. A figure block of the report skill's section 6, a line starting with <, passes through up to the next blank line. The report's first '# ' heading is its title, and the four header lines are given here. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it takes Real Agent's look and mark. Each picture the report names beside it is put inside the page, so the page is one file. Both paths are full paths directly inside the agent folder, and the page is a new file there; nothing is replaced. A picture given with a folder, missing, or not a PNG, JPEG, GIF or WebP picture is refused, and nothing is written. Returns the page's path and size, the pictures it holds, and look, brand or real-agent.",
     inputSchema: {
       type: "object",
       properties: {
@@ -212,7 +222,7 @@ export const TOOLS = [
   },
   {
     name: "embed_pictures",
-    description: "Make a single-file copy of a page, such as a report's deck, as the print skill describes. Each picture the page's <img> elements name directly beside it is put inside the copy, so the copy shows its pictures wherever it goes. print_pdf prints the copy as it prints the page. With style deck, the copy also holds the print skill's deck.css, so a deck's page is written without it, and, where the person is signed in and OKB holds the firm's Brand record in General, the brand's palette, fonts and logo, on the title slide and in each slide's foot. Both paths are full paths directly inside the agent folder, and the copy is a new file there; nothing is replaced. A picture given with a folder, missing, or not a PNG, JPEG, GIF or WebP picture is refused, and nothing is written. Returns the copy's path and size, the pictures it holds, its style, and for a deck look, brand or plain.",
+    description: "Make a single-file copy of a page, such as a report's deck, as the print skill describes. Each picture the page's <img> elements name directly beside it is put inside the copy, so the copy shows its pictures wherever it goes. print_pdf prints the copy as it prints the page. With style deck, the copy also holds the print skill's deck.css, so a deck's page is written without it, and, where the person is signed in and OKB holds the firm's Brand record in General, the brand's palette, fonts and logo, on the title slide and in each slide's foot, or otherwise Real Agent's look and mark. Both paths are full paths directly inside the agent folder, and the copy is a new file there; nothing is replaced. A picture given with a folder, missing, or not a PNG, JPEG, GIF or WebP picture is refused, and nothing is written. Returns the copy's path and size, the pictures it holds, its style, and for a deck look, brand or real-agent.",
     inputSchema: {
       type: "object",
       properties: {
@@ -371,12 +381,12 @@ function findPython() {
 }
 
 /** Runs one of the skill's scripts with Python 3, never through a shell. */
-async function python(script, args) {
+async function python(script, args, extraEnv = {}) {
   const command = await findPython();
   if (!command) return { ok: false, problem: `Python 3 is not on this computer. Install it with ${INSTALL_PYTHON}, then start a new session.` };
   return new Promise(done => {
     // No bytecode is written beside the scripts, so the installed plugin folder stays as installed.
-    const env = { ...process.env, PYTHONDONTWRITEBYTECODE: "1" };
+    const env = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", ...extraEnv };
     execFile(command[0], [...command.slice(1), SCRIPT_DIR[script] ? join(SCRIPT_DIR[script], script) : join(HERE, script), ...args], { env, timeout: 120_000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) return done({ ok: false, problem: `${script} failed: ${(stderr || stdout || err.message).trim()}` });
       // Python on Windows ends each line with \r\n; the output reads the same on every system.
@@ -386,16 +396,23 @@ async function python(script, args) {
 }
 
 const asContent = payload => ({ content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] });
-/** A page writer's answer, with its look, brand or plain, where it wrote the page. */
-const lookOf = (made, dressed) => made.ok ? { ...made, look: dressed ? "brand" : "plain" } : made;
+/** A page writer's answer, with its look, brand or real-agent, where it wrote the page. */
+const lookOf = (made, dressed) => made.ok ? { ...made, look: dressed.look } : made;
 
 /** The tools on files directly inside `agentFolder`. Returns the tools' list and `callTool`, which answers as MCP content. */
 export function createTools({ agentFolder = null, readBrand = null }) {
   /** The firm's brand, read as the signed-in person each time a page is written, or null: with no sign-in, no Brand
-   * record, no grant to read General or a refusal, the page is plain. */
+   * record, no grant to read General or a refusal, the page takes Real Agent's look. */
   const brand = () => readBrand ? Promise.resolve().then(readBrand).catch(() => null) : Promise.resolve(null);
-  /** The brand's style for one kind of page, after the page's own, and its logo, as the print skill's scripts take them. */
-  const dressing = (dressed, kind) => dressed ? { style: printStyle(dressed, readFileSync(join(STYLES, kind), "utf-8")), logo: logoHtml(dressed, "brand-logo") } : null;
+  /** The style for one kind of page, after the page's own, and its logo, as the page's scripts take them: the firm's
+   * brand, or Real Agent's look where it gives none, and the firm's logo, or Real Agent's mark and its animation where it
+   * gives none. screen-brand.css is a drawn page's, read on screen in light and dark; every other kind is printed. */
+  const dressing = (firm, kind) => {
+    const css = readFileSync(join(STYLES, kind), "utf-8"), own = firm?.logo, screen = kind === "screen-brand.css";
+    // Paper keeps the mark still: only a page read on screen assembles it.
+    const style = (screen ? screenStyle : printStyle)(firm ?? REAL_AGENT, css) + (own || !screen ? "" : `${MARK_CSS}\n`);
+    return { style, logo: own ? logoHtml(firm, "brand-logo") : MARK, look: firm ? "brand" : "real-agent" };
+  };
 
   /** A full path naming a file directly inside the agent folder, and not a hidden one. */
   function place(file) {
@@ -503,14 +520,16 @@ export function createTools({ agentFolder = null, readBrand = null }) {
         writeFileSync(dataFile, JSON.stringify(data), { mode: 0o600 });
         extra = [dataFile, ...extra];
       }
+      let brandEnv = {};
       if (dressed) {
         const brandFile = join(scratch, "brand.json");
-        writeFileSync(brandFile, JSON.stringify(dressed), { mode: 0o600 });
-        extra = [...extra, `--brand=${brandFile}`];
+        writeFileSync(brandFile, JSON.stringify({ style: dressed.style, logo: dressed.logo }), { mode: 0o600 });
+        if (PRINTED.has(script)) extra = [...extra, `--brand=${brandFile}`];
+        else brandEnv = { OKB_PAGE_BRAND: brandFile };
       }
       // Scratch paths are given back as the agent folder's own paths.
       const named = text => sources.reduce((out, source, at) => out.replaceAll(source, inputs[at]), text.replaceAll(target, outputFile));
-      const ran = await python(script, [...sources, target, ...extra]);
+      const ran = await python(script, [...sources, target, ...extra], brandEnv);
       if (!ran.ok) return { ...ran, problem: named(ran.problem) };
       let body = readFileSync(target);
       if (finish) {
@@ -585,17 +604,17 @@ export function createTools({ agentFolder = null, readBrand = null }) {
       const head = html.match(/<head\b[^>]*>/i);
       if (!head) return { ok: false, problem: "Nothing was written: the page has no <head> to put deck.css in." };
       const css = readFileSync(join(SKILLS, "print", "deck.css"), "utf-8"), dressed = dressing(await brand(), "deck-brand.css");
-      const own = dressed ? `\n<style>\n${dressed.style}</style>` : "";
+      const own = `\n<style>\n${dressed.style}</style>`;
       html = html.slice(0, head.index + head[0].length) + `\n<style>\n${css}</style>${own}` + html.slice(head.index + head[0].length);
-      if (dressed?.logo) {
-        // The brand's logo above the title slide's headline, and at the start of each slide's foot. A tag takes it where
+      {
+        // The brand's logo, or Real Agent's mark, above the title slide's headline, and at the start of each slide's foot. A tag takes it where
         // its class holds each of the names given, in any order.
         const classed = names => tag => { const cls = (/\bclass\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1] ?? "").split(/\s+/); return names.every(n => cls.includes(n)); };
         const title = classed(["slide", "title"]), band = classed(["band"]);
         html = html.replace(/<section\b[^>]*>/gi, tag => title(tag) ? `${tag}\n${dressed.logo}` : tag)
           .replace(/<footer\b[^>]*>/gi, tag => band(tag) ? `${tag}${dressed.logo}` : tag);
       }
-      look = dressed ? "brand" : "plain";
+      look = dressed.look;
     }
     const embedded = embedPictures(html, pageFile);
     if (!embedded.ok) return embedded;
@@ -732,10 +751,26 @@ export function createTools({ agentFolder = null, readBrand = null }) {
     if (!free.ok) return free;
     const routine = recordFile(args.routine_file, "The routine file");
     if (!routine.ok) return routine;
-    const made = fillRoutine(routine.record, profile.record, args.answers ?? {}, args.region ?? null);
+    let option = null;
+    if ((args.catalogue_file === undefined) !== (args.option_id === undefined)) return { ok: false, problem: "catalogue_file and option_id go together: give both for a routine filled from a catalogue option, or neither." };
+    if (args.catalogue_file !== undefined) {
+      const catalogue = recordFile(args.catalogue_file, "The catalogue file");
+      if (!catalogue.ok) return catalogue;
+      const read = catalogueOf(catalogue.record);
+      if (!read.ok) return read;
+      option = read.options.find(o => o.id === String(args.option_id)) ?? null;
+      if (!option) return { ok: false, problem: `The catalogue has no option ${String(args.option_id)}. Give an option's id as fit_stack gives it.` };
+    }
+    const made = fillRoutine(routine.record, profile.record, args.answers ?? {}, args.region ?? null, option);
     if (!made.ok) return made;
     const written = writeInside(args.payload_file, Buffer.from(`${JSON.stringify(made.payload, null, 2)}\n`));
-    return written.ok ? { ok: true, payload_file: written.file, filled: made.filled } : written;
+    return written.ok ? { ok: true, payload_file: written.file, filled: made.filled, ...(made.title ? { title: made.title } : {}) } : written;
+  }
+
+  /** A drawn page, read on screen: the script run with the firm's brand, or Real Agent's look, and its look given. */
+  async function drawn(script, inputs, page, extra = []) {
+    const dressed = dressing(await brand(), "screen-brand.css");
+    return lookOf(await convert(script, inputs, page, extra, undefined, [], undefined, dressed), dressed);
   }
 
   async function callTool(name, args = {}) {
@@ -747,16 +782,16 @@ export function createTools({ agentFolder = null, readBrand = null }) {
           if (!Array.isArray(args.progress_files)) return asContent({ ok: false, problem: "progress_files must be a list of file paths." });
           if (args.group_by !== undefined) return asContent({ ok: false, problem: "A plan's graph is grouped by the parts of the plan; group_by is for a model record." });
           const extra = args.plan_id === undefined ? [] : [`--plan-id=${String(args.plan_id)}`];
-          return asContent(await convert("plan_graph.py", args.progress_files.map(String), args.page_file, extra));
+          return asContent(await drawn("plan_graph.py", args.progress_files.map(String), args.page_file, extra));
         }
         if (args.plan_id !== undefined) return asContent({ ok: false, problem: "plan_id goes with progress_files." });
         const extra = args.group_by === undefined ? [] : [`--group-by=${String(args.group_by)}`];
-        return asContent(await convert("graph_page.py", args.record_file, args.page_file, extra));
+        return asContent(await drawn("graph_page.py", args.record_file, args.page_file, extra));
       }
       if (name === "draw_search") {
         if (!String(args.question ?? "").trim()) return asContent({ ok: false, problem: "Give the question the search was asked." });
         const page = args.page_file ?? String(args.search_file ?? "").replace(/(\.json)?$/i, ".html");
-        return asContent(await convert("search_page.py", args.search_file, page, [`--question=${String(args.question)}`]));
+        return asContent(await drawn("search_page.py", args.search_file, page, [`--question=${String(args.question)}`]));
       }
       if (name === "draw_board") {
         const fromRecord = args.record_file !== undefined, fromProgress = args.progress_files !== undefined;
@@ -765,15 +800,15 @@ export function createTools({ agentFolder = null, readBrand = null }) {
           for (const key of ["plan_id", "purpose"]) if (args[key] !== undefined) return asContent({ ok: false, problem: `${key} goes with progress_files.` });
           if (args.layout !== "group" && args.layout !== "level") return asContent({ ok: false, problem: "layout must be group or level." });
           if (!String(args.by ?? "").trim()) return asContent({ ok: false, problem: "Name in by the node attribute to group by, or the relation to draw by level." });
-          return asContent(await convert("model_board.py", args.record_file, args.page_file, [`--layout=${args.layout}`, `--by=${String(args.by)}`]));
+          return asContent(await drawn("model_board.py", args.record_file, args.page_file, [`--layout=${args.layout}`, `--by=${String(args.by)}`]));
         }
         if (args.layout !== undefined || args.by !== undefined) return asContent({ ok: false, problem: "layout and by go with record_file." });
         if (!Array.isArray(args.progress_files)) return asContent({ ok: false, problem: "progress_files must be a list of file paths." });
         const extra = [`--purpose=${String(args.purpose ?? "")}`];
         if (args.plan_id !== undefined) extra.push(`--plan-id=${String(args.plan_id)}`);
-        return asContent(await convert("board_page.py", args.progress_files.map(String), args.page_file, extra));
+        return asContent(await drawn("board_page.py", args.progress_files.map(String), args.page_file, extra));
       }
-      if (name === "draw_state_machine") return asContent(await convert("model_to_page.py", args.earlier_file === undefined ? args.record_file : [args.record_file, args.earlier_file], args.page_file));
+      if (name === "draw_state_machine") return asContent(await drawn("model_to_page.py", args.earlier_file === undefined ? args.record_file : [args.record_file, args.earlier_file], args.page_file));
       if (name === "state_machine_payload") {
         // One argument, so a description starting with "-" is not taken for an option.
         const extra = args.description === undefined ? [] : [`--description=${String(args.description)}`];
@@ -805,7 +840,7 @@ export function createTools({ agentFolder = null, readBrand = null }) {
           body => { const embedded = embedPictures(body.toString("utf-8"), args.page_file); pictures = embedded.pictures ?? []; return embedded; }, dressed);
         if (!made.ok) return asContent({ ...made, problem: made.problem.replace(/^report_page\.py failed: /, "Nothing was written: ") });
         const { output, ...rest } = made;
-        return asContent({ ...rest, pictures, look: dressed ? "brand" : "plain" });
+        return asContent({ ...rest, pictures, look: dressed.look });
       }
       if (name === "print_pdf") return asContent(await printPdf(args.page_file, args.pdf_file, args.size ?? "A4"));
       if (name === "embed_pictures") return asContent(await embedInPage(args.page_file, args.new_file, args.style));

@@ -226,6 +226,7 @@ def main():
         raise SystemExit("the file does not hold a file search's result; no page was drawn")
     data, findings = to_search_data(result, question)
     page = fill(open(SHELL, encoding="utf-8").read(), f"How the search found: {question}", data)
+    page = page_check.dress(page)
     with open(args.page, "w", encoding="utf-8", newline="\n") as out:
         out.write(page)
     checked = outline(args.page, data, findings)

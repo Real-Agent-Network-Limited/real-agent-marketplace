@@ -156,6 +156,48 @@ export function printTokens(brand) {
 /** A printed page's or deck's whole brand style: its fonts' @import, its tokens, then the kind's stylesheet. */
 export const printStyle = (brand, kindCss) => `${fontImport(brand)}${printTokens(brand)}${kindCss.trimEnd()}\n`;
 
+/** Real Agent's own look as a brand: each colour of tokens.css, the light value and the dark, and no logo, since a page
+ * then takes Real Agent's mark. A page the knowledge-base plugin draws takes it where the firm gives no brand, so its look
+ * and the cards' come from the one file. It names no typeface, as a card keeps the chat's: paper keeps the print skill's
+ * type, whose pages are measured in it, and a drawn page screen-brand.css's sans. */
+export function realAgentBrand(tokensCss) {
+  const palette = { light: {}, dark: {} };
+  for (const [, name, value] of String(tokensCss).matchAll(/--brand-([a-z-]+):\s*([^;]+);/g)) {
+    const token = name.replace(/-/g, "_");
+    if (!TOKENS.includes(token)) continue;
+    const pair = /^light-dark\(\s*(#[0-9a-f]{3,6})\s*,\s*(#[0-9a-f]{3,6})\s*\)$/i.exec(value.trim());
+    const [light, dark] = pair ? [pair[1], pair[2]] : [value.trim(), value.trim()];
+    if (COLOUR.test(light) && COLOUR.test(dark)) { palette.light[token] = light.toLowerCase(); palette.dark[token] = dark.toLowerCase(); }
+  }
+  if (!TOKENS.every(t => palette.light[t])) throw new Error("tokens.css does not give each of Real Agent's colours");
+  return { name: "Real Agent", palette, fonts: {}, logo: null };
+}
+
+/** A drawn page's dark values where the brand gives no dark ink and paper of its own: the drawing pages' own plain dark. */
+const PLAIN_SCREEN_DARK = { ink: "#ece9e1", paper: "#22211f", surface: "#262522", muted: "#b5b2aa", rule: "rgba(236, 233, 225, .24)", "accent-text": "#ece9e1" };
+// The drawn pages' own selectors for their light and dark modes, each with an id that no page holds, so the brand's values
+// win over the page's own whatever their order.
+const SCREEN_LIGHT = ":root:not(#brand-look)";
+const SCREEN_DARK = [`@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]):not(#brand-look) {`, `:root[data-theme="dark"]:not(#brand-look) {`];
+
+/** A drawn page's --brand- properties: the state machine, graph, board and search pages, which a person reads on screen in
+ * light or dark. Each mode gets plain values, since the pages' drawing code reads them as colours. A token the brand lacks
+ * takes the printed page's plain value in light. A brand with no dark ink and paper of its own takes the drawing pages' plain
+ * dark for its text, surfaces and rules. No font is loaded from Google, since the pages load nothing from the web. */
+export function screenTokens(brand) {
+  const light = valuesOf(brand, "light"), dark = valuesOf(brand, "dark"), fonts = fontsOf(brand);
+  const ownDark = Boolean(brand.palette.dark.ink && brand.palette.dark.paper);
+  const font = Object.fromEntries(Object.entries(fonts).filter(([, v]) => v));
+  const day = { ...Object.fromEntries(Object.keys(PLAIN_PRINT).filter(k => !(k in fonts)).map(k => [k, light[k] ?? PLAIN_PRINT[k]])), ...font };
+  const night = Object.fromEntries(Object.keys(day).filter(k => !(k in fonts)).map(k =>
+    [k, ON_EITHER.has(k) ? dark[k] ?? day[k] : ownDark ? dark[k] ?? day[k] : PLAIN_SCREEN_DARK[k] ?? day[k]]));
+  return `${SCREEN_LIGHT} {\n  color-scheme: light;\n${declarations(day)}\n}\n` +
+    `${SCREEN_DARK[0]}\n  color-scheme: dark;\n${declarations(night)}\n} }\n${SCREEN_DARK[1]}\n  color-scheme: dark;\n${declarations(night)}\n}\n`;
+}
+
+/** A drawn page's whole brand style: its tokens, then the kind's stylesheet. */
+export const screenStyle = (brand, kindCss) => `${screenTokens(brand)}${kindCss.trimEnd()}\n`;
+
 /** The brand's logo as an <img> of the class given, or nothing. It is the light logo always, as paper takes it. */
 export const logoHtml = (brand, cls) => brand?.logo ? `<img class="${cls}" alt="${esc(brand.logo.alt)}" src="${brand.logo.src}">` : "";
 

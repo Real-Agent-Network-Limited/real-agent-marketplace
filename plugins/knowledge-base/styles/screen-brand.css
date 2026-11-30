@@ -1,0 +1,23 @@
+/* A drawn page, the state machine, graph, board or search page, after its own style: each page's own colour and type
+   properties set from the brand's, in light and dark, the accent on the page's top edge, and the brand's logo, or Real
+   Agent's mark, before the title. The pages name the same things differently, so each name is set here. Every value is a
+   --brand- property, and the type a sans where the brand names none. */
+:root:not(#brand-look) {
+  --ink: var(--brand-ink); --live: var(--brand-ink); --text-primary: var(--brand-ink); --done: var(--brand-ink);
+  --ink-soft: var(--brand-muted); --ink-faint: var(--brand-muted); --mute: var(--brand-muted);
+  --text-secondary: var(--brand-muted); --text-muted: var(--brand-muted); --wire: var(--brand-muted); --wire-soft: var(--brand-muted);
+  --ground: var(--brand-paper); --panel: var(--brand-paper); --canvas: var(--brand-paper); --surface-2: var(--brand-paper); --bg: var(--brand-paper);
+  --rule-soft: var(--brand-surface); --surface-1: var(--brand-surface); --site: var(--brand-surface);
+  --rule: var(--brand-rule); --rule-strong: var(--brand-rule); --border: var(--brand-rule); --border-strong: var(--brand-rule); --line: var(--brand-rule);
+  --accent: var(--brand-accent-text); --blue: var(--brand-accent-text);
+  --f-sans: var(--brand-body-font, system-ui, sans-serif); --mono: var(--brand-body-font, system-ui, sans-serif);
+}
+body { background: var(--brand-paper); color: var(--brand-ink); font-family: var(--brand-body-font, system-ui, sans-serif); border-top: 3px solid var(--brand-accent); }
+h1, h2, h3 { font-family: var(--brand-heading-font, system-ui, sans-serif); }
+.brand-logo { display: block; flex: none; height: 24px; width: auto; max-width: 160px; object-fit: contain; }
+header > .brand-logo, main > .brand-logo { margin: 0 0 8px; }
+/* Real Agent's mark, where the firm gives no logo: its dots in the page's ink, the ring in the colour that reads on the
+   accent, with an ink edge, so it reads in light and dark, and the lime dot. */
+svg.brand-mark { width: 28px; height: 28px; }
+.brand-mark .f { fill: var(--brand-ink); }
+.brand-mark .s { fill: var(--brand-on-accent); stroke: var(--brand-ink); }

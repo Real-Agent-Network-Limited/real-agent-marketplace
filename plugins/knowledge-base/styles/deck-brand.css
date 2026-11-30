@@ -12,3 +12,8 @@ h1, h2, h3 { font-family: var(--brand-heading-font); }
 footer.band { border-top: 2px solid var(--brand-accent); }
 section.slide.title > .brand-logo { display: block; align-self: flex-start; height: 64px; width: auto; max-width: 320px; object-fit: contain; margin: 0 0 32px; }
 footer.band .brand-logo { height: 20px; width: auto; max-width: 160px; object-fit: contain; margin-right: auto; }
+/* Real Agent's mark, where the firm gives no logo: its dots in the ink, the ring in the colour on the accent, and the lime dot. */
+section.slide.title > svg.brand-mark { width: 64px; }
+footer.band svg.brand-mark { width: 20px; }
+.brand-mark .f { fill: var(--brand-ink); }
+.brand-mark .s { fill: var(--brand-on-accent); stroke: var(--brand-ink); }

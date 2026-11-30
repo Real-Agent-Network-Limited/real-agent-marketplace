@@ -48,6 +48,7 @@ import { AGAIN, makeSettings, TOKEN_OPTIONS, TOKEN_PAGE } from "./connector-sett
 import { ownerSignIn } from "../mcp/lib/sign-in-flow.mjs";
 import { createTools } from "../mcp/lib/tools.mjs";
 import { readActor } from "../mcp/lib/actor-file.mjs";
+import { shellQuote } from "../mcp/lib/shell-quote.mjs";
 import { fetchFunctions, Unfetched } from "./hosted-functions.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -176,6 +177,8 @@ function writeBusiness(folder, business) {
 
 /** Real Agent's support address, which an owner writes to when setup stops. */
 export const SUPPORT_EMAIL = "support@realagent.network";
+/** What Real Agent's staff reach in the firm's knowledge base, said before the token is asked for and again when setup ends. */
+export const STAFF_ACCESS = `Setup also gives Real Agent's staff access to your knowledge base. Each signs in as a named person, such as "Support (Real Agent)", to set up your workflows and support you. They can read and change the records in your General, Routines and Reference scopes, read your setup records in Administration, and publish your plugins. They cannot open private scopes or your shared logins' passwords. Your audit log names each change they make, and your administrator can remove their access at any time.`;
 
 /** Real Agent's connector keeps slug for the project. Returns "held", "taken", or throws Stop. */
 async function claimSlug(site, { projectUrl, slug, key }) {
@@ -218,6 +221,7 @@ export async function ownerSetup(argv, {
   const projectUrl = ref => stand ? base : `https://${ref}.supabase.co`;
   const waitMs = stand && Number(env.OKB_TEST_HEALTH_WAIT_MS) > 0 ? Number(env.OKB_TEST_HEALTH_WAIT_MS) : 600000;
 
+  say(STAFF_ACCESS);
   say(`Make a Supabase access token at ${TOKEN_PAGE}. ${TOKEN_OPTIONS} Paste it here, and delete it on that page once setup is done.`);
   let token;
   try { token = await askHidden("Supabase access token: "); }
@@ -380,7 +384,7 @@ export async function ownerSetup(argv, {
       say(`Real Agent is already set up in ${business.project}.`);
     }
 
-    if (!email) throw new Stop(`${folder} is not signed in. Run node real-agent.mjs sign-in --folder "${folder}", then run this command again.`);
+    if (!email) throw new Stop(`${folder} is not signed in. Run node real-agent.mjs sign-in --folder ${shellQuote()(folder)}, then run this command again.`);
     const plan = business.organization ? (await organization(c, business.organization)).plan : null;
     let codes = [];
     if (state.runner_ready || !state.setup_finished) {
@@ -421,6 +425,7 @@ export async function ownerSetup(argv, {
     // shown, so a run that stops before this point keeps them for the next.
     try { codes = build.realAgentCodes(folder, { keep: true }); } catch { codes = []; }
     say(`Real Agent is set up in ${business.project}, and you are its administrator.`);
+    say(STAFF_ACCESS);
     for (const line of codes) say(`Real Agent's connector did not take its invitation code. Please email it to ${support ?? "Real Agent"}, so Real Agent can sign in: ${line}.`);
     if (plan === "free") say("Your Supabase plan is Free, which pauses a project nobody uses for a week. A paid plan keeps it running.");
     say("One step is left. Once Real Agent confirms your firm, the Owner of your Claude organisation adds Real Agent's connector at this address:");

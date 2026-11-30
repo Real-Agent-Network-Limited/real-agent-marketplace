@@ -14,5 +14,10 @@ h1, h2, h3 { font-family: var(--brand-heading-font); }
 .wk-answer button#wk-yes { background: var(--brand-accent); color: var(--brand-on-accent); border-color: var(--brand-accent); }
 .brand-logo { display: block; height: 24px; width: auto; max-width: 160px; object-fit: contain; margin: 0 0 8px; }
 .wk-head > .brand-logo { margin: 0; }
+/* Real Agent's mark, where the firm gives no logo: its dots in the card's ink, the ring in the colour that reads on the accent, with an ink edge, so it reads
+   in light and dark, and the lime dot. */
+svg.brand-mark { width: 32px; height: 32px; }
+.brand-mark .f { fill: var(--brand-ink); }
+.brand-mark .s { fill: var(--brand-on-accent); stroke: var(--brand-ink); }
 /* A dark-mode logo's pair: the switch hides the one that doesn't fit the card's mode, which display: block would undo. */
 .brand-logo[hidden] { display: none; }

@@ -161,6 +161,7 @@ def main():
             f"{len(nodes)} nodes, {len(edges)} links, {len(graph_data['groups'])} groups, {grouping}. "
             f"Drawn from OKB.")
     page = mtp.fill_shell(open(mtp.SHELL, encoding="utf-8").read(), version["title"], line, graph_data, {})
+    page = page_check.dress(page)
     with open(args.page, "w", encoding="utf-8", newline="\n") as out:
         out.write(page)
     checked = page_check.check_graph(args.page, f"{version['title']} (version {version['version_number']})",

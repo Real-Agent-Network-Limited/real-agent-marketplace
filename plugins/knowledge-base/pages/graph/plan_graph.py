@@ -130,6 +130,7 @@ def main():
             f"{len(graph_data['edges'])} links, {len(graph_data['groups'])} groups, one for each part of the plan. "
             f"Drawn from OKB.")
     page = mtp.fill_shell(open(mtp.SHELL, encoding="utf-8").read(), title, line, graph_data, {})
+    page = page_check.dress(page)
     with open(page_path, "w", encoding="utf-8", newline="\n") as out:
         out.write(page)
     checked = page_check.check_graph(page_path, title, graph_data, model["findings"])
