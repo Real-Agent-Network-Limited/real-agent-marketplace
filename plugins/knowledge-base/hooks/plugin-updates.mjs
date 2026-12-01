@@ -9,6 +9,9 @@
 // the release and its notes, or the run's last line and the command. The lines go to the person as systemMessage, and
 // to the agent as additionalContext, with every note line. A session on any other folder, or with nothing to say, gets
 // nothing, and any failure adds nothing: the session goes on as it would without the hook.
+//
+// At SessionStart it also tells Real Agent's connector, once a UTC day for each person, that the person used Real Agent in
+// Claude Code (reportSeen, POST /api/seen), for the firm's count of active seats. It says nothing to the person about it.
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { stdin, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
@@ -44,7 +47,7 @@ function texts(lines, notes) {
 }
 
 /** The hook's output for one input from Claude Code, or null. options stand in for the home folder, the clock and updateLines. */
-export async function output(input, { env = process.env, home, now = Date.now(), update } = {}) {
+export async function output(input, { env = process.env, home, now = Date.now(), update, seen } = {}) {
   const event = input?.hook_event_name;
   const session = input?.session_id;
   if (!session || (event !== "SessionStart" && event !== "UserPromptSubmit")) return null;
@@ -54,6 +57,7 @@ export async function output(input, { env = process.env, home, now = Date.now(),
   if (!who) return null;
   const copy = updates.copyFolder(who.ref, home);
   const file = updates.syncFiles(copy).checks;
+  if (event === "SessionStart") await (seen ?? updates.reportSeen)({ copy, ref: who.ref, email: who.email, now });
   const entry = readChecks(file)[session];
   const at = new Date(now).toISOString();
   const started = entry?.started ?? at;

@@ -1,0 +1,40 @@
+<style>
+.st { display: grid; gap: 12px; padding: 6px 0 12px; font-size: 14px; line-height: 1.45; color: var(--brand-ink); }
+.st * { box-sizing: border-box; }
+.st h2 { margin: 0; font-size: 16px; }
+.st p { margin: 0; overflow-wrap: anywhere; }
+.st-sub { color: var(--brand-muted); font-size: 13px; }
+.st-refused { color: var(--color-text-danger, #b42318); }
+.st-months { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.st-month { background: var(--brand-surface); padding: 14px 16px; }
+.st-month b { display: block; font-size: 40px; line-height: 1; font-weight: 700; }
+.st-month span { display: block; margin-top: 8px; font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--brand-muted); }
+.st-month ul { margin: 10px 0 0; padding: 0 0 0 18px; }
+.st-month li { overflow-wrap: anywhere; }
+</style>
+<section class="st" data-brand-logo>
+  <h2>Seats</h2>
+  <p class="st-sub">A seat is a person who used Real Agent in the month, other than Real Agent's own staff. Each month is billed for its seats, one at least.</p>
+  <p id="st-said">Reading…</p>
+  <div class="st-months" id="st-months"></div>
+</section>
+<script>
+// The Seats card: this month's seats so far and last month's, each with its people, as show_seats gives them. It saves
+// nothing and calls no tool. The shell gives it onNotice.
+var begun = false;
+function $(id) { return document.getElementById(id); }
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+function textOf(r) { return ((r && r.content) || []).map(function (c) { return c.text || ""; }).join(" "); }
+function month(m, label) {
+  var people = (m.people || []).map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("");
+  return '<div class="st-month"><b>' + esc(m.count) + "</b><span>" + esc(label) + " · " + esc(m.name) + "</span>" + (people ? "<ul>" + people + "</ul>" : "<p class=\"st-sub\">No one yet.</p>") + "</div>";
+}
+onNotice["ui/notifications/tool-result"] = function (p) {
+  if (begun) return;
+  begun = true;
+  if (p.isError) { $("st-said").textContent = textOf(p); $("st-said").className = "st-refused"; return; }
+  var g = p.structuredContent || {};
+  $("st-said").textContent = g.said || "";
+  $("st-months").innerHTML = month(g.this_month || {}, "This month so far") + month(g.last_month || {}, "Last month");
+};
+</script>

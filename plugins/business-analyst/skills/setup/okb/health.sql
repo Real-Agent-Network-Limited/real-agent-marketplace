@@ -8,6 +8,8 @@
 --   data_api      the Data API serves okb;
 --   schedule      file search's schedule and both its secrets are there;
 --   searchable    file search covers every scope's bucket but the plugins scopes'.
+-- And, apart from ok: logins_unmoved, how many shared logins still keep a password in Supabase's Vault, which an
+-- administrator's Login card moves into the password vault when they next unlock it, from upgrade 0025.
 with scopes as (
  select count(*) filter (where code in ('general', 'routines', 'reference', 'plugins', 'administration', 'guides') and enabled) as six,
   count(*) filter (where starts_with(code, 'sessions_')) as sessions
@@ -26,6 +28,7 @@ with scopes as (
   exists(select 1 from cron.job where jobname = 'file-search-work' and active)
    and (select count(*) from vault.decrypted_secrets where name in ('file_search_worker_secret', 'file_search_project_url')) = 2 as schedule,
   not exists(select 1 from okb.scope s where s.code <> 'plugins' and not starts_with(s.code, 'plugins_')
-   and not exists(select 1 from file_search.indexed_bucket b where b.bucket_id = s.code)) as searchable
+   and not exists(select 1 from file_search.indexed_bucket b where b.bucket_id = s.code)) as searchable,
+  (select count(*) from okb_private.shared_login where secret_id is not null) as logins_unmoved
 )
 select scopes and administrator and data_api and schedule and searchable as ok, * from parts;

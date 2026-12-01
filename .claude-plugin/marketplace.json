@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Real Agent's plugins for estate agents: the Real Agent knowledge base each firm keeps in its own Supabase project, its organisational knowledge base (OKB), and the agents that work in it.",
-    "version": "3.0.0"
+    "version": "3.1.0"
   },
   "renames": {
     "okb": "knowledge-base",

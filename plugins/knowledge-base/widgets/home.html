@@ -32,6 +32,10 @@ button.hc-row:first-child { border-top: 0; }
 .hc-said:not(:empty) { margin-top: 12px; }
 .hc-first { background: var(--brand-surface); padding: 14px 16px; }
 .hc-first[hidden] { display: none; }
+.hc-notice { background: var(--brand-surface); border-left: 3px solid var(--color-text-danger, #b42318); padding: 12px 16px; }
+.hc-notice p { margin: 0; }
+.hc-notice p + p { margin-top: 8px; }
+.hc-notice[hidden] { display: none; }
 .hc-first p { margin: 0 0 12px; }
 .hc-first .hc-first-said { margin: 10px 0 0; color: var(--brand-muted); }
 .hc-first .hc-first-said:empty { display: none; }
@@ -59,6 +63,7 @@ button.hc-row:first-child { border-top: 0; }
     <p class="hc-day" id="hc-day"></p>
   </div>
   <div class="hc-first" id="hc-first" hidden></div>
+  <div class="hc-notice" id="hc-notice" role="status" hidden></div>
   <div class="hc-stats" id="hc-stats"></div>
   <div>
     <div class="hc-tabs" role="tablist" id="hc-tabs"></div>
@@ -108,9 +113,36 @@ function startFirst(el) {
     .then(function (r) { if (r && r.isError) throw new Error("refused"); said.textContent = "Asked Claude: " + ask; })
     .catch(function () { el.disabled = false; said.textContent = "Type this to Claude: " + ask; });
 }
+// An administrator sees each billing notice: a failed payment, or the month's use over the fair-use limit.
+function drawNotices(h) {
+  var n = document.getElementById("hc-notice");
+  n.innerHTML = (h.notices || []).map(function (t) { return "<p>" + esc(t) + "</p>"; }).join("");
+  n.hidden = !(h.notices || []).length;
+}
+// An administrator's Seats asks Claude for the Seats card, as the person's own message. Billing opens the firm's Stripe
+// billing page, from billing_portal, in the person's browser, and shows the link too.
+var SEATS_ASK = "How many seats are we using?";
+function askSeats(tab) {
+  var b = form(tab, "");
+  ready.then(function () { return request("ui/message", { role: "user", content: [{ type: "text", text: SEATS_ASK }] }); })
+    .then(function (r) { if (r && r.isError) throw new Error("refused"); b.textContent = "Asked Claude: " + SEATS_ASK; })
+    .catch(function () { b.textContent = "Type this to Claude: " + SEATS_ASK; });
+}
+function openBilling(tab) {
+  var b = form(tab, "");
+  b.textContent = "Opening your billing page…";
+  callTool("billing_portal", {}, "billing").then(function (r) {
+    var url = r && !r.isError && r.structuredContent && r.structuredContent.url;
+    if (!url) { b.innerHTML = refusal(textOf(r) || "Real Agent's connector gave nothing back."); return; }
+    b.innerHTML = '<p class="hc-line">Your invoices and payment details are on <a target="_blank" rel="noopener noreferrer"></a>.</p>';
+    var a = b.querySelector("a"); a.href = url; a.textContent = "your billing page";
+    request("ui/open-link", { url: url }).catch(function () { /* the link on the card stays */ });
+  }, function (e) { b.innerHTML = refusal(String(e && e.message || e)); });
+}
 function drawHome(h) {
   home = h;
   drawFirst(h);
+  drawNotices(h);
   drawCounts(h);
   document.getElementById("hc-tabs").innerHTML = h.tabs.map(function (t, i) {
     return '<button type="button" class="hc-tab" role="tab" data-tab="' + i + '">' + esc(t.name) + "<i>" + esc(t.count) + "</i></button>";
@@ -131,6 +163,7 @@ function refresh() {
     var h = r.structuredContent;
     home = h;
     if (!h.first) drawFirst(h);
+    drawNotices(h);
     drawCounts(h);
     h.tabs.forEach(function (t, i) {
       var tab = document.querySelectorAll(".hc-tab")[i], rows = document.querySelector('.hc-panel[data-panel="' + i + '"] .hc-rows');
@@ -164,6 +197,8 @@ function press(tab, key) {
   if (key === "tasks") return listTasks(tab);
   if (key === "task_new") return taskForm(tab);
   if (key === "logins") return openLogins(tab);
+  if (key === "seats") return askSeats(tab);
+  if (key === "billing") return openBilling(tab);
 }
 // The Login card, in a frame inside the home card. The home card answers the frame's ui/initialize with its own, hands it
 // show_home's pass as the Login card's own tool result, sizes it, and passes each call it makes to Claude.

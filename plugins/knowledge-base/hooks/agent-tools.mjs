@@ -242,8 +242,8 @@ export const REAL_AGENT = ["show_home", "show_approval", "show_graph_reader", "s
 // reached through card_call or called by its own name.
 // The list holds every tool the connector registers with appTool, in any file of workers/connector/src, and hook.test.mjs
 // checks it against that file.
-export const CARD_ONLY = ["card_page", "card_call", "card_state", "save_version", "home_state", "task_list", "task_save", "task_open", "task_state", "run_call", "card_find_records", "card_record", "graph_reader_save", "graph_reader_off",
-  "logins_list", "login_open", "login_save", "login_remove", "connector_secret_save",
+export const CARD_ONLY = ["card_page", "card_call", "billing_portal", "card_state", "save_version", "home_state", "task_list", "task_save", "task_open", "task_state", "run_call", "card_find_records", "card_record", "graph_reader_save", "graph_reader_off",
+  "logins_list", "login_open", "login_save", "login_remove", "vault_call", "login_pass", "connector_secret_save",
   "slack_connections", "slack_connect_link", "slack_disconnect", "slack_bot_link"];
 // Real Agent's connector's record, file, routine and skill tools and the records card. The connector serves Real Agent's
 // skills in every Claude app, Claude Code included, so both agents call these with no agreement asked, as they call the
@@ -257,20 +257,22 @@ export const CONNECTOR_TOOLS = [...CONNECTOR_SHARED, ...CONNECTOR_OWN];
 /** The tools a server's tool list holds that make it Real Agent's connector. */
 export const REAL_AGENT_LISTED = ["show_home", "okb_routines", "read_skill"];
 
-// The calls that open or save a shared login's password, refused to every agent and every session: the knowledge-base plugin's and the
-// supabase plugin's rpc of okb_open_login or okb_save_login, and their call_function whose body names login_open, login_save
-// or card_call; the okb tool of Real Agent's connector naming either function; the connector's login_open and login_save,
-// and its card_call of either; and a Bash or PowerShell command, an execute_sql or apply_migration query and an Agent prompt
-// that match LOGIN_TEXT. A built-in tool is passed by its own name, with no server. A person opens a login on the Login card.
+// The calls that open or save a shared login's password, or reach the password vault, refused to every agent and every
+// session: the knowledge-base plugin's and the supabase plugin's rpc of okb_open_login or okb_save_login, and their
+// call_function whose body names login_open, login_save, vault_call, login_pass or card_call; the okb tool of Real Agent's
+// connector naming either function; the connector's login_open, login_save, vault_call and login_pass, and its card_call of
+// any of them; and a Bash or PowerShell command, an execute_sql or apply_migration query and an Agent prompt that match
+// LOGIN_TEXT, which names the vault's OKB functions too. A built-in tool is passed by its own name, with no server. A
+// person opens a login, and their vault, on the Login card.
 export const LOGIN_REFUSED = "A shared login's password is opened, typed and generated on the Login card alone. Show the Login card with Real Agent's connector's show_logins.";
 const LOGIN_FUNCTIONS = ["okb_open_login", "okb_save_login"];
-const LOGIN_TOOLS = ["login_open", "login_save"];
-export const LOGIN_TEXT = /okb_(open|save)_login|login_(open|save)|decrypted_secret|vault\./i;
+const LOGIN_TOOLS = ["login_open", "login_save", "vault_call", "login_pass"];
+export const LOGIN_TEXT = /okb_(open|save)_login|login_(open|save)|decrypted_secret|vault\.|vault_for|vault_call|okb_private\.vault_/i;
 export function loginCall(server, tool, input = {}) {
   const fn = String(input?.function ?? "").trim().toLowerCase().replace(/^"?okb"?\./, "").replaceAll('"', "");
   const plugin = server === SERVER || server === "plugin_supabase_supabase";
   if (plugin && tool === "rpc" && LOGIN_FUNCTIONS.includes(fn)) return true;
-  if (plugin && tool === "call_function" && /login_open|login_save|card_call/.test(JSON.stringify(input?.body ?? null))) return true;
+  if (plugin && tool === "call_function" && /login_open|login_save|vault_call|login_pass|card_call/.test(JSON.stringify(input?.body ?? null))) return true;
   if (server && tool === "okb" && LOGIN_FUNCTIONS.includes(fn)) return true;
   if (server && (LOGIN_TOOLS.includes(tool) || (tool === "card_call" && LOGIN_TOOLS.includes(input?.name)))) return true;
   if (!server && ["Bash", "PowerShell"].includes(tool)) return LOGIN_TEXT.test(String(input?.command ?? ""));

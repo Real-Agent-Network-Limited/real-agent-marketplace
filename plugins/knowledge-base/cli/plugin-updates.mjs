@@ -7,17 +7,21 @@
 // - startSync: starts real-agent sync in the background, unless a run holds the lock beside the copy.
 // - lastRun and endedLines: how the last background run ended, from the result real-agent sync writes beside the copy.
 // - updateLines: what the hook tells the person, starting the update when a newer release is there.
+// - reportSeen: tells Real Agent's connector, once a UTC day for each person on this computer, that the person used Real
+//   Agent in Claude Code, with POST /api/seen and their saved sign-in, for the firm's count of active seats. It keeps the
+//   day beside the copy, in <ref>.seen.json, and sends nothing else.
 //
 // The hook reads OKB only with a saved access token that has more than five minutes left, so it never renews the
 // sign-in: real-agent sync, the knowledge-base server and the hook would otherwise race for the one refresh token.
 import { spawn as nodeSpawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listReleases, downloadFile, manifestEntries, releaseFiles, releaseKeysFor, sha256, verifyManifest, RELEASES_BUCKET, SIGNATURE } from "./releases.mjs";
 import { readActor } from "../mcp/lib/actor-file.mjs";
 import { accountEmail, PROJECT_REF, readSession } from "../mcp/lib/session.mjs";
+import { connectorOrigin } from "../mcp/lib/system.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The real-agent command the background run starts: this plugin's own. */
@@ -102,7 +106,33 @@ export async function newerRelease(copy, access, waitMs = 3000) {
 }
 
 /** The background run's files beside the copy: the lock real-agent sync takes, its log, its result and the hook's checks. */
-export const syncFiles = copy => ({ lock: `${copy}.lock`, log: `${copy}.sync.log`, result: `${copy}.sync.json`, checks: `${copy}.sync-check.json` });
+export const syncFiles = copy => ({ lock: `${copy}.lock`, log: `${copy}.sync.log`, result: `${copy}.sync.json`, checks: `${copy}.sync-check.json`, seen: `${copy}.seen.json` });
+
+/**
+ * Tells Real Agent's connector that the person used Real Agent in Claude Code today, once a UTC day for each email, with
+ * POST /api/seen and the saved access token while it has more than five minutes left. It keeps the day it was told, by
+ * email, in the seen file beside the copy, and only once the connector took it, so a failed post is tried again at the
+ * next session's start. Gives "sent", "already", or "not sent" for any failure; it never throws.
+ */
+export async function reportSeen({ copy, ref, email, now = Date.now(), access = freshAccess, post = fetch, origin = connectorOrigin() } = {}) {
+  try {
+    const file = syncFiles(copy).seen;
+    const day = new Date(now).toISOString().slice(0, 10);
+    const held = json(file);
+    const days = held && typeof held.days === "object" && held.days ? held.days : {};
+    if (days[email] === day) return "already";
+    const signedIn = access(ref, email, now);
+    if (!signedIn) return "not sent";
+    const res = await post(`${origin}/api/seen`, { method: "POST", headers: { Authorization: `Bearer ${signedIn.token}` }, signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return "not sent";
+    const part = `${file}.${process.pid}`;
+    writeFileSync(part, `${JSON.stringify({ days: { ...(json(file)?.days ?? {}), [email]: day } }, null, 2)}\n`);
+    renameSync(part, file);
+    return "sent";
+  } catch {
+    return "not sent";
+  }
+}
 
 /** True while the process the id names runs. */
 function alive(pid) {

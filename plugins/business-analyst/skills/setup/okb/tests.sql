@@ -1,4 +1,4 @@
--- okb_tests 1.19.0
+-- okb_tests 1.20.0
 -- OKB: setup tests, installed as stored functions in their own schema, okb_tests.
 -- Install this file once, as the postgres login, then run the checks part by part, in order:
 --   select okb_tests.parts();
@@ -4870,9 +4870,10 @@ begin
  end;
 end $sessions$;
 
--- Shared logins: a reader opens a login and a person without a grant does not, a change keeps the previous password,
--- a scope that holds a login is not deleted, a removal deletes its Vault secrets, and the audit log gives each add,
--- change, removal and opening without a password.
+-- Shared logins kept in Supabase's Vault before upgrade 0025: okb_save_login refuses every call since upgrade 0026, a
+-- reader opens such a login through login-open and a person without a grant does not, a locked login is not opened that
+-- way, a scope that holds a login is not deleted, a removal deletes its Vault secrets, and the audit log gives each
+-- opening and removal without a password.
 create function okb_tests.suite_41_logins() returns void language plpgsql set search_path = pg_catalog, public, extensions, okb, okb_private, okb_storage, storage, auth, file_search, okb_tests as $logins$
 declare h uuid:=gen_random_uuid(); r uuid:=gen_random_uuid(); o uuid:=gen_random_uuid(); w uuid:=gen_random_uuid(); sc uuid:=gen_random_uuid();
  ag uuid:=gen_random_uuid(); bp uuid:=gen_random_uuid(); bt uuid:=gen_random_uuid(); res jsonb; lid uuid; s1 uuid; s2 uuid; other uuid; who uuid; n int; msg text; started timestamptz:=clock_timestamp();
@@ -4902,12 +4903,13 @@ begin
    or has_function_privilege('authenticated','okb_private.open_login_for(uuid,text,timestamptz)','execute')
    or has_function_privilege('anon','okb_private.open_login_for(uuid,text,timestamptz)','execute') then
    raise exception 'FAIL logins: a client role runs a Vault function'; end if;
-  -- service_role, which login-open uses, runs open_login_for and no other function of okb_private but the three steps
-  -- slack-approve takes, which suite 49 checks.
+  -- service_role, which login-open uses, runs open_login_for and vault_for and no other function of okb_private but the
+  -- three steps slack-approve takes, which suite 49 checks.
   if not has_function_privilege('service_role','okb_private.open_login_for(uuid,text,timestamptz)','execute')
+   or not has_function_privilege('service_role','okb_private.vault_for(uuid,text,jsonb,timestamptz)','execute')
    or exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace where s.nspname='okb_private'
-    and p.proname not in ('open_login_for','approval_to_send','approval_sent_for','decide_approval_for') and has_function_privilege('service_role',p.oid,'execute')) then
-   raise exception 'FAIL logins: service_role runs a function of okb_private other than open_login_for and slack-approve''s steps, or not it'; end if;
+    and p.proname not in ('open_login_for','vault_for','approval_to_send','approval_sent_for','decide_approval_for') and has_function_privilege('service_role',p.oid,'execute')) then
+   raise exception 'FAIL logins: service_role runs a function of okb_private other than open_login_for, vault_for and slack-approve''s steps, or not them'; end if;
   if exists(select 1 from pg_proc where oid in ('okb.okb_save_login(uuid,text,text,text,text,text,text)'::regprocedure,'okb.okb_open_login(text)'::regprocedure) and provolatile<>'v') then
    raise exception 'FAIL logins: okb_save_login or okb_open_login is not volatile, so the Data API takes it in a URL'; end if;
   if exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace where s.nspname='okb_private' and p.proname like 'login_secret_%'
@@ -4919,25 +4921,32 @@ begin
   execute 'set local role authenticated';
   perform pg_temp.raised(okb.okb_grant_permission(gen_random_uuid(),r,sc,array['evidence'],null,array['read'],null,'Logins test'));
   perform pg_temp.raised(okb.okb_grant_permission(gen_random_uuid(),w,sc,array['evidence'],null,array['read','create'],null,'Logins test',true));
-  -- The administrator adds a login, and changes its password twice.
-  res:=pg_temp.raised(okb.okb_save_login(null,'auth_test_logins','Logins test portal','https://portal.example.com/','ops@example.com','Test notes',first_pw));
-  lid:=(res->'login'->>'login_id')::uuid;
-  if res->>'saved'<>'added' or lid is null or res::text like '%'||first_pw||'%' then raise exception 'FAIL logins: the add gave %',res; end if;
-  res:=pg_temp.raised(okb.okb_save_login(lid,null,null,null,null,null,second_pw));
-  if res->>'saved'<>'changed' or res->'fields'<>'["password"]'::jsonb or res->'login'->>'has_previous'<>'true' then raise exception 'FAIL logins: the change gave %',res; end if;
+  -- Since upgrade 0026, okb_save_login refuses every call, the administrator's included, naming the Login card, and
+  -- saves nothing in Vault.
   execute 'reset role';
-  select secret_id,previous_secret_id into s1,s2 from okb_private.shared_login where login_id=lid;
+  select count(*) into n from vault.secrets where description='A shared login''s password in OKB';
   execute 'set local role authenticated';
-  perform pg_temp.raised(okb.okb_save_login(lid,null,null,null,null,null,third_pw));
+  res:=okb.okb_save_login(null,'auth_test_logins','Logins test portal','https://portal.example.com/','ops@example.com','Test notes',first_pw);
+  if res->>'refused' is distinct from 'true' or res->>'problem' not like '%Login card%' or res::text like '%'||first_pw||'%' then
+   raise exception 'FAIL logins: okb_save_login saved, or was refused as %',res->>'problem'; end if;
+  execute 'reset role';
+  if (select count(*) from vault.secrets where description='A shared login''s password in OKB')<>n
+   or exists(select 1 from okb_private.shared_login where service='Logins test portal') then
+   raise exception 'FAIL logins: a refused okb_save_login kept a password'; end if;
+  -- A login kept in Vault before upgrade 0025, with its password and previous password, and one already locked on the
+  -- Login card, as the fixture.
+  s1:=okb_private.login_secret_new(second_pw); s2:=okb_private.login_secret_new(third_pw);
+  insert into okb_private.shared_login(scope_id,service,web_address,username,notes,secret_id,previous_secret_id,added_by,changed_by)
+  values(sc,'Logins test portal','https://portal.example.com/','ops@example.com','Test notes',s2,s1,h,h) returning login_id into lid;
+  insert into okb_private.shared_login(scope_id,service,username,locked_fields,added_by,changed_by)
+  values(sc,'Logins test locked','ops@example.com',repeat('x',80),h,h);
+  execute 'set local role authenticated';
   -- A scope that holds a login is not deleted, and the refusal names the login.
   msg:=null;
   begin perform okb.okb_delete_scope('auth_test_logins','Logins test'); exception when sqlstate '23503' then msg:=sqlerrm; end;
-  if msg is distinct from 'The scope Logins test scope holds the shared login Logins test portal (ops@example.com); a scope is deleted only when it holds none' then
+  if msg is distinct from 'The scope Logins test scope holds the shared login Logins test locked (ops@example.com), Logins test portal (ops@example.com); a scope is deleted only when it holds none' then
    raise exception 'FAIL logins: a scope that holds a login was deleted, or refused as %',msg; end if;
   execute 'reset role';
-  -- The password before the change is the previous one, and the one before it is gone from Vault.
-  if (select previous_secret_id from okb_private.shared_login where login_id=lid) is distinct from s1 or exists(select 1 from vault.secrets where id=s2) then
-   raise exception 'FAIL logins: a change did not keep the previous password and delete the one before it'; end if;
   -- A Vault secret that is not a login's is not read through the login functions.
   if okb_private.login_secret_read(other) is not null then raise exception 'FAIL logins: login_secret_read reads another secret'; end if;
 
@@ -4945,7 +4954,7 @@ begin
   perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
   execute 'set local role authenticated';
   res:=okb.okb_find_logins();
-  if jsonb_array_length(res->'logins')<>1 or res::text like '%Stored-check%' then raise exception 'FAIL logins: the reader''s list is %',res; end if;
+  if jsonb_array_length(res->'logins')<>2 or res::text like '%Stored-check%' then raise exception 'FAIL logins: the reader''s list is %',res; end if;
   -- The reader's own sign-in opens no password: okb_open_login refuses, naming the Login card.
   res:=okb.okb_open_login('LOGINS TEST PORTAL');
   if res->>'refused' is distinct from 'true' or res ? 'password' or res->>'problem' not like '%Login card%' then
@@ -4962,6 +4971,11 @@ begin
   begin perform okb_private.open_login_for(r,lid::text,started); exception when sqlstate '42501' then msg:=sqlerrm; end;
   if msg is distinct from 'This request to open a login was used already. Open the login on the Login card again' then
    raise exception 'FAIL logins: a signed time opened the login twice, or was refused as %',msg; end if;
+  -- A login locked on the Login card is not opened through login-open's old request.
+  msg:=null;
+  begin perform okb_private.open_login_for(r,'Logins test locked',started+interval '1 second'); exception when sqlstate '42501' then msg:=sqlerrm; end;
+  if msg is distinct from 'That login is locked in the password vault: unlock the vault on the Login card to open it' then
+   raise exception 'FAIL logins: a locked login opened through the old request, or was refused as %',msg; end if;
   -- Nobody without a full grant, and none of Real Agent's staff or an agent, opens it through login-open either.
   foreach who in array array[o,w,bp,bt,ag] loop
    msg:=null;
@@ -5021,8 +5035,8 @@ begin
   res:=okb.okb_get_audit(started,clock_timestamp()+interval '1 minute');
   execute 'reset role';
   select count(*) into n from jsonb_array_elements(res->'items') x where x->>'login_id'=lid::text;
-  if n<>5 or (select array_agg(x->>'event' order by x->>'at') from jsonb_array_elements(res->'items') x where x->>'login_id'=lid::text)
-   <>array['login_added','login_changed','login_changed','login_opened','login_removed'] then
+  if n<>2 or (select array_agg(x->>'event' order by x->>'at') from jsonb_array_elements(res->'items') x where x->>'login_id'=lid::text)
+   <>array['login_opened','login_removed'] then
    raise exception 'FAIL logins: the audit log gives % rows for the login',n; end if;
   if res::text like '%Stored-check%' or exists(select 1 from okb.refusal_event where problem like '%Stored-check%') then
    raise exception 'FAIL logins: a password is in the audit log'; end if;
@@ -5322,12 +5336,11 @@ begin
   if (select provider from okb.actor where actor_id=i) then
    raise exception 'FAIL provider: an administrator''s own grant on the plugins scope marked its holder as Real Agent''s staff'; end if;
 
-  -- An administrator adds a login. Only the firm's own staff lists it, and login-open gives it to them alone.
-  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
-  execute 'set local role authenticated';
-  res:=pg_temp.raised(okb.okb_save_login(null,'auth_test_provider','Provider test portal',null,'staff@example.com',null,'Provider-check '||md5(random()::text)));
-  lid:=(res->'login'->>'login_id')::uuid;
-  execute 'reset role';
+  -- A login an administrator kept in Vault before upgrade 0025. Only the firm's own staff lists it, and login-open
+  -- gives it to them alone. Suite 50 checks the same of a login locked on the Login card.
+  insert into okb_private.shared_login(scope_id,service,username,secret_id,added_by,changed_by)
+  values((select scope_id from okb.scope where code='auth_test_provider'),'Provider test portal','staff@example.com',
+   okb_private.login_secret_new('Provider-check '||md5(random()::text)),h,h) returning login_id into lid;
   foreach who in array array[c,t,n,e,p,g,f,i] loop
    perform set_config('request.jwt.claims',jsonb_build_object('sub',who,'role','authenticated')::text,true);
    execute 'set local role authenticated';
@@ -5932,6 +5945,363 @@ begin
  end;
 end $approvals$;
 
+-- One vault call as p_actor, the way login-open makes it: the person's own sign-in set, then okb_private.vault_for as
+-- service_role, signed at p_at, or now. The runner's role and sign-in come back after it.
+create function okb_tests.vault_as(p_actor uuid, p_action text, p_args jsonb default '{}', p_at timestamptz default null) returns jsonb language plpgsql set search_path = pg_catalog, public, extensions, okb, okb_private, okb_storage, storage, auth, file_search, okb_tests as $vaultas$
+declare res jsonb; claims text:=current_setting('request.jwt.claims',true);
+begin
+ perform set_config('request.jwt.claims',jsonb_build_object('sub',(select auth_user_id from okb.actor where actor_id=p_actor),'role','authenticated')::text,true);
+ execute 'set local role service_role';
+ res:=okb_private.vault_for(p_actor,p_action,p_args,coalesce(p_at,clock_timestamp()));
+ execute 'reset role';
+ perform set_config('request.jwt.claims',coalesce(claims,''),true);
+ return res;
+end $vaultas$;
+
+-- The password vault, upgrades 0025 and 0026. The Login card locks every password in the person's browser, and OKB
+-- keeps and gives only locked data, through okb_private.vault_for, which service_role alone runs, for login-open; the
+-- Data API reaches none of it. The keys and locked fields here are stand-ins, since the database never checks them: it
+-- keeps and gives them, to the right person only. Real Agent's staff and an agent get no vault key, a reader can't make
+-- one before the recovery key exists, a login waits until someone who opens it shares it, a person who loses their
+-- grant loses their copy and the login is marked for a new password, an administrator restores a person, a person
+-- cancels a restore, an administrator gives the recovery key, the open task stands while one administrator alone holds
+-- it, a new recovery key is made only when none is held, a private login is its owner's alone, and a login kept in
+-- Supabase's Vault moves to locked fields and leaves Vault. No table holds a password.
+create function okb_tests.suite_50_vault() returns void language plpgsql set search_path = pg_catalog, public, extensions, okb, okb_private, okb_storage, storage, auth, file_search, okb_tests as $vault$
+declare h uuid:=gen_random_uuid(); h2 uuid:=gen_random_uuid(); r uuid:=gen_random_uuid(); o uuid:=gen_random_uuid(); ag uuid:=gen_random_uuid();
+ bp uuid:=gen_random_uuid(); bt uuid:=gen_random_uuid(); sc uuid:=gen_random_uuid(); lid uuid:=gen_random_uuid(); old uuid; sid uuid; zid uuid; pv uuid; plid uuid;
+ task uuid; res jsonb; msg text; who uuid; at timestamptz; started timestamptz:=clock_timestamp();
+ pk text:=repeat('P',80); lk text:='v1.'||repeat('L',80); salt text:=repeat('s',22); sk text:='s1.a.'||repeat('K',80); pw text:='Stored-check vault '||md5(random()::text);
+begin
+ begin
+  insert into auth.users(id) values(h),(h2),(r),(o),(ag),(bp),(bt);
+  perform okb_tests.approve_fixture(null);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(h,h,'Vault test administrator','human',h,'administrator',true);
+  perform okb_tests.approve_fixture(h);
+  insert into okb.actor(actor_id,auth_user_id,display_name,actor_kind,accountable_human_id,authority_class,enabled)
+   values(h2,h2,'Vault test second administrator','human',h2,'administrator',true),(r,r,'Vault test reader','human',r,'restricted',true),
+    (o,o,'Vault test outsider','human',o,'restricted',true),(ag,ag,'Vault test agent','agent',r,'restricted',true),
+    (bp,bp,'Vault test (Real Agent)','human',bp,'administrator',true),(bt,bt,'Vault test template','human',bt,'restricted',true);
+  perform set_config('okb.provisioning_actor','',true);
+  insert into okb.scope(scope_id,code,display_name,description,created_by) values(sc,'auth_test_vault','Vault test scope','Rolled-back fixture',h);
+  if not exists(select 1 from okb.scope where code='administration') then
+   insert into okb.scope(code,display_name,description,created_by) values('administration','Administration','Rolled-back fixture',h);
+  end if;
+  foreach who in array array[r,ag,bp] loop
+   perform okb_private.provision_grant(h,gen_random_uuid(),who,sc,array['evidence'],null,array['read'],null::timestamptz,'Rolled-back fixture');
+  end loop;
+  perform okb_private.provision_grant(h,gen_random_uuid(),bt,sc,array['evidence'],null,array['read'],null::timestamptz,'The real_agent access template.');
+
+  -- No client role reaches the vault's functions or tables; service_role runs vault_for alone, and nobody but the
+  -- postgres login the open task's function.
+  if has_function_privilege('authenticated','okb_private.vault_for(uuid,text,jsonb,timestamptz)','execute')
+   or has_function_privilege('anon','okb_private.vault_for(uuid,text,jsonb,timestamptz)','execute')
+   or not has_function_privilege('service_role','okb_private.vault_for(uuid,text,jsonb,timestamptz)','execute')
+   or has_function_privilege('service_role','okb_private.vault_get()','execute') or has_function_privilege('authenticated','okb_private.vault_get()','execute')
+   or has_function_privilege('service_role','okb_private.vault_holder_task()','execute') or has_function_privilege('authenticated','okb_private.vault_holder_task()','execute')
+   or has_table_privilege('authenticated','okb_private.login_share','select') or has_table_privilege('service_role','okb_private.vault_key','select')
+   or exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace where s.nspname='okb' and p.proname like '%vault%') then
+   raise exception 'FAIL vault: a client role reaches the vault''s functions or tables, or login-open''s role doesn''t'; end if;
+
+  -- Real Agent's staff, named so or marked by the real_agent template's grant, and an agent, get no vault key.
+  foreach who in array array[bp,bt,ag] loop
+   res:=okb_tests.vault_as(who,'get');
+   if res->>'refused' is distinct from 'true' then raise exception 'FAIL vault: % reached the vault',okb_private.actor_name(who); end if;
+   res:=okb_tests.vault_as(who,'save',jsonb_build_object('public_key',pk||'b','locked_private_key',lk,'salt',salt,'recovery_copy',sk,
+    'recovery_public_key',pk||'R','recovery_share',sk));
+   if res->>'refused' is distinct from 'true' or exists(select 1 from okb_private.vault_key where actor_id=who) or exists(select 1 from okb_private.vault_recovery) then
+    raise exception 'FAIL vault: % made a vault key',okb_private.actor_name(who); end if;
+  end loop;
+
+  -- A reader can't make a key before an administrator makes the recovery key.
+  msg:=null;
+  begin perform okb_tests.vault_as(r,'save',jsonb_build_object('public_key',pk,'locked_private_key',lk,'salt',salt,'recovery_copy',sk));
+  exception when object_not_in_prerequisite_state then msg:=sqlerrm; end;
+  if msg is null then raise exception 'FAIL vault: a reader made a key before the recovery key'; end if;
+
+  -- A call signed for another person, and a signed time used twice, are refused.
+  msg:=null;
+  begin
+   perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+   execute 'set local role service_role';
+   perform okb_private.vault_for(h,'get','{}',clock_timestamp());
+  exception when insufficient_privilege then msg:=sqlerrm; end;
+  execute 'reset role';
+  if msg is distinct from 'This vault call was signed for another person. Show the Login card' then
+   raise exception 'FAIL vault: a call signed for another person ran, or was refused as %',msg; end if;
+  at:=clock_timestamp();
+  perform okb_tests.vault_as(h,'get','{}',at);
+  msg:=null;
+  begin perform okb_tests.vault_as(h,'get','{}',at); exception when insufficient_privilege then msg:=sqlerrm; end;
+  if msg is distinct from 'This vault call was used already. Try again on the Login card' then
+   raise exception 'FAIL vault: a signed time ran twice, or was refused as %',msg; end if;
+
+  -- The administrator's first key makes the recovery key, and the open task stands while they alone hold it.
+  res:=okb_tests.vault_as(h,'get');
+  if res->'key'<>'null'::jsonb or res->'recovery'<>'null'::jsonb or res->>'administrator'<>'true' or res->>'recovery_holders'<>'0' then
+   raise exception 'FAIL vault: a new vault gave %',res; end if;
+  res:=okb_tests.vault_as(h,'save',jsonb_build_object('public_key',pk||'H','locked_private_key',lk,'salt',salt,'recovery_copy',sk,
+   'recovery_public_key',pk||'R','recovery_share',sk));
+  if res->>'saved'<>'made' or (select public_key from okb_private.vault_recovery)<>pk||'R' then raise exception 'FAIL vault: the first key gave %',res; end if;
+  if okb_tests.vault_as(h,'get')->>'recovery_holders'<>'1' then raise exception 'FAIL vault: one holder isn''t counted as one'; end if;
+  res:=okb_private.vault_holder_task();
+  select holder_task_id into task from okb_private.vault_recovery;
+  if res->>'task'<>'raised' or task is null or not exists(select 1 from okb.record_version v join okb.record x on x.record_id=v.record_id
+    join okb.scope s on s.scope_id=x.scope_id where v.record_id=task and s.code='administration'
+    and v.title='Give the recovery key to a second administrator' and v.payload->>'assignee_actor_id'=h::text and v.executor_actor_id=h) then
+   raise exception 'FAIL vault: the only holder''s open task wasn''t raised: %',res; end if;
+  if okb_private.vault_holder_task()->>'task'<>'nothing' then raise exception 'FAIL vault: the open task was raised twice'; end if;
+  msg:=null;
+  begin perform okb_tests.vault_as(h,'recovery_new',jsonb_build_object('public_key',pk||'N','recovery_share',sk,'recovery_copy',sk));
+  exception when object_not_in_prerequisite_state then msg:=sqlerrm; end;
+  if msg is null or (select public_key from okb_private.vault_recovery)<>pk||'R' then raise exception 'FAIL vault: a new recovery key was made while one is held'; end if;
+  msg:=null;
+  begin perform okb_tests.vault_as(h,'save',jsonb_build_object('public_key',pk||'X','locked_private_key',lk,'salt',salt,'recovery_copy',sk));
+  exception when invalid_parameter_value then msg:=sqlerrm; end;
+  if msg is null then raise exception 'FAIL vault: a second key pair replaced the first'; end if;
+
+  -- The reader makes their key, and the administrator adds a login with locked fields, shared with themselves alone.
+  perform okb_tests.vault_as(r,'save',jsonb_build_object('public_key',pk||'r','locked_private_key',lk,'salt',salt,'recovery_copy',sk));
+  res:=okb_tests.vault_as(h,'save_login',jsonb_build_object('new_login_id',lid,'scope','auth_test_vault','service','Vault test portal',
+   'username','ops@example.com','locked_fields',lk,'shares',jsonb_build_object(h,sk)));
+  if res->>'saved'<>'added' or res->'login'->>'locked'<>'true' or (select secret_id from okb_private.shared_login where login_id=lid) is not null then
+   raise exception 'FAIL vault: adding a locked login gave %',res; end if;
+  res:=okb_tests.vault_as(h,'get');
+  if not exists(select 1 from jsonb_array_elements(res->'waiting') w where w->>'login_id'=lid::text and w->>'actor_id'=r::text and w->>'public_key'=pk||'r') then
+   raise exception 'FAIL vault: the reader isn''t waiting for the login: %',res->'waiting'; end if;
+
+  -- The reader waits until the administrator shares it, then opens their own copy, by its service in any case.
+  msg:=null;
+  begin perform okb_tests.vault_as(r,'open',jsonb_build_object('login',lid)); exception when object_not_in_prerequisite_state then msg:=sqlerrm; end;
+  if msg is null then raise exception 'FAIL vault: the reader opened a login not yet shared with them'; end if;
+  res:=okb_tests.vault_as(r,'share',jsonb_build_object('shares',jsonb_build_array(jsonb_build_object('login_id',lid,'actor_id',r,'shared_key',sk))));
+  if res->>'refused' is distinct from 'true' then raise exception 'FAIL vault: the reader shared a login with themselves'; end if;
+  res:=okb_tests.vault_as(h,'share',jsonb_build_object('shares',jsonb_build_array(jsonb_build_object('login_id',lid,'actor_id',r,'shared_key',sk||'r'))));
+  if res->>'shared'<>'1' then raise exception 'FAIL vault: sharing gave %',res; end if;
+  res:=okb_tests.vault_as(r,'open',jsonb_build_object('login','VAULT TEST PORTAL'));
+  if res->>'shared_key'<>sk||'r' or res->>'locked_fields'<>lk then raise exception 'FAIL vault: the reader opened %',res; end if;
+  -- A copy the reader's card can't open is set aside, and the reader waits for it again.
+  res:=okb_tests.vault_as(r,'drop_mine',jsonb_build_object('login_id',lid));
+  if res->>'dropped'<>'true' or exists(select 1 from okb_private.login_share where login_id=lid and actor_id=r) then
+   raise exception 'FAIL vault: the reader''s copy wasn''t set aside: %',res; end if;
+  if not exists(select 1 from jsonb_array_elements(okb_tests.vault_as(h,'get')->'waiting') w where w->>'actor_id'=r::text) then
+   raise exception 'FAIL vault: the reader isn''t waiting again after their copy was set aside'; end if;
+  perform okb_tests.vault_as(h,'share',jsonb_build_object('shares',jsonb_build_array(jsonb_build_object('login_id',lid,'actor_id',r,'shared_key',sk||'r'))));
+
+  -- An outsider with a key opens nothing, and a login is shared with no one who doesn't open it, nor with Real Agent's
+  -- staff, who hold no key.
+  perform okb_tests.vault_as(o,'save',jsonb_build_object('public_key',pk||'o','locked_private_key',lk,'salt',salt,'recovery_copy',sk));
+  res:=okb_tests.vault_as(o,'open',jsonb_build_object('login',lid));
+  if res->>'refused' is distinct from 'true' then raise exception 'FAIL vault: an outsider opened the login'; end if;
+  foreach who in array array[o,bp] loop
+   msg:=null;
+   begin perform okb_tests.vault_as(h,'share',jsonb_build_object('shares',jsonb_build_array(jsonb_build_object('login_id',lid,'actor_id',who,'shared_key',sk))));
+   exception when invalid_parameter_value then msg:=sqlerrm; end;
+   if msg is null then raise exception 'FAIL vault: a login was shared with %',okb_private.actor_name(who); end if;
+  end loop;
+  -- Openers name the people who open the scope, each with their key or none, and no staff or agent.
+  res:=okb_tests.vault_as(h,'openers',jsonb_build_object('scope_id',sc));
+  if (select array_agg(x->>'actor_id' order by x->>'actor_id') from jsonb_array_elements(res->'people') x)
+   <>(select array_agg(y::text order by y::text) from unnest(array[h,h2,r]) y) then
+   raise exception 'FAIL vault: the scope''s openers are %',res; end if;
+
+  -- The reader loses their grant: their copy goes, and the login is marked for a new password.
+  select authorisation_id into zid from okb.authorisation where executor_actor_id=r and scope_id=sc and revoked_at is null;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  perform pg_temp.raised(okb.okb_revoke_authorisation(zid,'Vault test'));
+  execute 'reset role';
+  perform okb_tests.vault_as(h,'get');
+  if exists(select 1 from okb_private.login_share where login_id=lid and actor_id=r)
+   or (select change_asked_at from okb_private.shared_login where login_id=lid) is null then
+   raise exception 'FAIL vault: losing a grant kept the copy or didn''t mark the login'; end if;
+  -- A new password, with a new item key, clears the mark.
+  res:=okb_tests.vault_as(h,'save_login',jsonb_build_object('login_id',lid,'locked_fields',lk||'2','shares',jsonb_build_object(h,sk||'2'),'fields',jsonb_build_array('password')));
+  if res->'fields'<>'["password"]'::jsonb or res->'login'->'change_asked_at'<>'null'::jsonb then raise exception 'FAIL vault: the new password gave %',res; end if;
+  -- A new item key without the fields locked under it is refused, so the copies of the key in use stay.
+  msg:=null;
+  begin perform okb_tests.vault_as(h,'save_login',jsonb_build_object('login_id',lid,'shares',jsonb_build_object(h,sk||'3')));
+  exception when invalid_parameter_value then msg:=sqlerrm; end;
+  if msg is null or (select shared_key from okb_private.login_share where login_id=lid and actor_id=h) is distinct from sk||'2' then
+   raise exception 'FAIL vault: a new item key came without its locked fields, and the copies of the key in use went'; end if;
+
+  -- The reader asks to be restored, the administrator gives it, and the reader finishes.
+  perform okb_tests.vault_as(r,'restore_ask',jsonb_build_object('public_key',pk||'t','locked_private_key',lk,'salt',salt));
+  msg:=null;
+  begin perform okb_tests.vault_as(r,'restore_finish',jsonb_build_object('locked_private_key',lk||'n','salt',salt)); exception when object_not_in_prerequisite_state then msg:=sqlerrm; end;
+  if msg is null then raise exception 'FAIL vault: a restore finished before an administrator gave it'; end if;
+  res:=okb_tests.vault_as(h,'get');
+  if not exists(select 1 from jsonb_array_elements(res->'restore_requests') x where x->>'actor_id'=r::text and x->>'public_key'=pk||'t' and x->>'recovery_copy'=sk) then
+   raise exception 'FAIL vault: the restore request isn''t given: %',res->'restore_requests'; end if;
+  perform okb_tests.vault_as(h,'restore_give',jsonb_build_object('actor_id',r,'shared_key',sk||'g'));
+  if okb_tests.vault_as(r,'get')->'restore'->>'shared_key'<>sk||'g' then raise exception 'FAIL vault: the reader can''t see the restore given'; end if;
+  perform okb_tests.vault_as(r,'restore_finish',jsonb_build_object('locked_private_key',lk||'n','salt',salt));
+  if (select locked_private_key from okb_private.vault_key where actor_id=r)<>lk||'n' or exists(select 1 from okb_private.vault_restore where actor_id=r) then
+   raise exception 'FAIL vault: the restore didn''t finish'; end if;
+  -- The reader asks again, then remembers their passphrase and cancels: the request goes with its stand-in key, their own
+  -- key stays as it was, and the cancel is logged. A second cancel finds nothing. A request already given cancels too.
+  perform okb_tests.vault_as(r,'restore_ask',jsonb_build_object('public_key',pk||'c','locked_private_key',lk||'c','salt',salt));
+  res:=okb_tests.vault_as(r,'restore_cancel');
+  if res->>'cancelled' is distinct from 'true' or exists(select 1 from okb_private.vault_restore where actor_id=r)
+   or (select locked_private_key from okb_private.vault_key where actor_id=r)<>lk||'n'
+   or (select count(*) from okb_private.shared_login_event where event='vault_restore_cancelled' and actor_id=r)<>1 then
+   raise exception 'FAIL vault: cancelling a restore request gave %',res; end if;
+  if okb_tests.vault_as(r,'restore_cancel')->>'cancelled' is distinct from 'false' then raise exception 'FAIL vault: a second cancel found a request'; end if;
+  perform okb_tests.vault_as(r,'restore_ask',jsonb_build_object('public_key',pk||'d','locked_private_key',lk||'d','salt',salt));
+  res:=okb_tests.vault_as(h,'restore_give',jsonb_build_object('actor_id',r,'shared_key',sk||'d'));
+  if res->>'given' is distinct from 'true' then raise exception 'FAIL vault: the second restore wasn''t given: %',res; end if;
+  res:=okb_tests.vault_as(r,'restore_cancel');
+  if res->>'cancelled' is distinct from 'true' or exists(select 1 from okb_private.vault_restore where actor_id=r)
+   or (select locked_private_key from okb_private.vault_key where actor_id=r)<>lk||'n' then
+   raise exception 'FAIL vault: a restore request already given wasn''t cancelled: %',res; end if;
+
+  -- The second administrator makes a key and waits for the recovery key, which the first gives them: two hold it, and
+  -- the open task is closed.
+  perform okb_tests.vault_as(h2,'save',jsonb_build_object('public_key',pk||'2','locked_private_key',lk,'salt',salt,'recovery_copy',sk));
+  res:=okb_tests.vault_as(h2,'restore_give',jsonb_build_object('actor_id',r,'shared_key',sk));
+  if res->>'refused' is distinct from 'true' then raise exception 'FAIL vault: an administrator without the recovery key restored a vault'; end if;
+  if not exists(select 1 from jsonb_array_elements(okb_tests.vault_as(h,'get')->'recovery_waiting') x where x->>'actor_id'=h2::text) then
+   raise exception 'FAIL vault: the second administrator isn''t waiting for the recovery key'; end if;
+  res:=okb_tests.vault_as(h,'recovery_give',jsonb_build_object('actor_id',h2,'shared_key',sk||'h2'));
+  if res->>'recovery_holders'<>'2' or okb_tests.vault_as(h2,'get')->'recovery'->>'shared_key'<>sk||'h2' then
+   raise exception 'FAIL vault: the second administrator didn''t get the recovery key: %',res; end if;
+  res:=okb_private.vault_holder_task();
+  if res->>'task'<>'closed' or (select holder_task_id from okb_private.vault_recovery) is not null
+   or (select v.payload->>'state' from okb.record_version v where v.record_id=task order by v.change_no desc limit 1)<>'cancelled' then
+   raise exception 'FAIL vault: the open task wasn''t closed once two hold the recovery key: %',res; end if;
+
+  -- The second administrator stops being one: the next read of the vault, by anyone, takes their copy of the recovery
+  -- key away and logs it, the first keeps theirs, and the open task stands again for them.
+  perform set_config('request.jwt.claims','{}',true);
+  perform okb_tests.approve_fixture(h);
+  update okb.actor set authority_class='restricted' where actor_id=h2;
+  perform set_config('okb.provisioning_actor','',true);
+  perform okb_tests.vault_as(r,'get');
+  if exists(select 1 from okb_private.vault_recovery_share where actor_id=h2) or not exists(select 1 from okb_private.vault_recovery_share where actor_id=h)
+   or (select count(*) from okb_private.shared_login_event where event='vault_recovery_removed' and actor_id=h2)<>1 then
+   raise exception 'FAIL vault: a former administrator kept the recovery key, or its removal wasn''t logged'; end if;
+  res:=okb_tests.vault_as(h2,'get');
+  if res->>'administrator'<>'false' or res->'recovery'->'shared_key'<>'null'::jsonb or res->>'recovery_holders'<>'1' then
+   raise exception 'FAIL vault: a former administrator''s vault gave %',res; end if;
+  if okb_private.vault_holder_task()->>'task'<>'raised' then raise exception 'FAIL vault: the open task didn''t stand again for the only holder'; end if;
+
+  -- No holder left: the first administrator leaves, the second is one again, and only then makes a new recovery key.
+  -- Each other person's copy for the old key goes, so the reader can't be restored until their card locks a new one.
+  perform okb_tests.approve_fixture(h);
+  update okb.actor set authority_class='administrator' where actor_id=h2;
+  perform okb_tests.approve_fixture(h2);
+  update okb.actor set enabled=false where actor_id=h;
+  perform set_config('okb.provisioning_actor','',true);
+  res:=okb_tests.vault_as(h2,'get');
+  if res->>'recovery_holders'<>'0' then raise exception 'FAIL vault: a disabled administrator still counts as a holder: %',res->'recovery_holders'; end if;
+  res:=okb_tests.vault_as(r,'recovery_new',jsonb_build_object('public_key',pk||'N','recovery_share',sk,'recovery_copy',sk));
+  if res->>'refused' is distinct from 'true' then raise exception 'FAIL vault: a reader made a new recovery key'; end if;
+  res:=okb_tests.vault_as(h2,'recovery_new',jsonb_build_object('public_key',pk||'N','recovery_share',sk||'n2','recovery_copy',sk||'c2'));
+  if res->>'made'<>'true' or res->>'recovery_holders'<>'1' or (select public_key from okb_private.vault_recovery)<>pk||'N'
+   or (select recovery_copy from okb_private.vault_key where actor_id=h2)<>sk||'c2' or (select recovery_copy from okb_private.vault_key where actor_id=r) is not null then
+   raise exception 'FAIL vault: the new recovery key gave %',res; end if;
+  res:=okb_tests.vault_as(h2,'get');
+  if not exists(select 1 from jsonb_array_elements(res->'unrecoverable') x where x->>'actor_id'=r::text) then
+   raise exception 'FAIL vault: the reader isn''t named as one who can''t be restored: %',res->'unrecoverable'; end if;
+  msg:=null;
+  begin perform okb_tests.vault_as(r,'restore_ask',jsonb_build_object('public_key',pk||'e','locked_private_key',lk,'salt',salt));
+  exception when object_not_in_prerequisite_state then msg:=sqlerrm; end;
+  if msg is null then raise exception 'FAIL vault: a person with no copy for the new recovery key asked to be restored'; end if;
+  if okb_tests.vault_as(r,'get')->'key'->>'recovery_copy_missing'<>'true' then raise exception 'FAIL vault: the reader''s card isn''t told to lock a new copy'; end if;
+  res:=okb_tests.vault_as(r,'save',jsonb_build_object('public_key',pk||'r','recovery_copy',sk||'rn'));
+  if res->>'saved'<>'recovery_copy' or (select recovery_copy from okb_private.vault_key where actor_id=r)<>sk||'rn'
+   or exists(select 1 from jsonb_array_elements(okb_tests.vault_as(h2,'get')->'unrecoverable') x where x->>'actor_id'=r::text) then
+   raise exception 'FAIL vault: the reader''s new copy for the recovery key gave %',res; end if;
+  msg:=null;
+  begin perform okb_tests.vault_as(r,'save',jsonb_build_object('public_key',pk||'r','recovery_copy',sk||'bad'));
+  exception when invalid_parameter_value then msg:=sqlerrm; end;
+  if msg is null then raise exception 'FAIL vault: a person replaced their copy for the recovery key'; end if;
+  res:=okb_private.vault_holder_task();
+  if res->>'task'<>'raised' or (select holder_task_for from okb_private.vault_recovery)<>h2 then
+   raise exception 'FAIL vault: the open task doesn''t stand for the new key''s only holder: %',res; end if;
+
+  -- A login kept in Supabase's Vault moves to locked fields and leaves Vault.
+  insert into okb_private.shared_login(scope_id,service,username,secret_id,added_by,changed_by)
+  values(sc,'Vault test old portal','old@example.com',okb_private.login_secret_new(pw),h2,h2) returning login_id into old;
+  select secret_id into sid from okb_private.shared_login where login_id=old;
+  if not exists(select 1 from jsonb_array_elements(okb_tests.vault_as(h2,'get')->'to_move') x where x->>'login_id'=old::text) then
+   raise exception 'FAIL vault: the Vault login isn''t listed to move'; end if;
+  res:=okb_tests.vault_as(h2,'save_login',jsonb_build_object('login_id',old,'locked_fields',lk,'shares',jsonb_build_object(h2,sk),'retire_vault',true));
+  if (select secret_id from okb_private.shared_login where login_id=old) is not null or exists(select 1 from vault.secrets where id=sid)
+   or res->'login'->>'locked'<>'true' then raise exception 'FAIL vault: moving a login left it in Vault: %',res; end if;
+  -- A change of the locked fields that names no field is logged all the same.
+  if res->'fields'<>'["locked_fields"]'::jsonb or not exists(select 1 from okb_private.shared_login_event e where e.login_id=old
+   and e.event='login_changed' and e.fields=array['locked_fields']) then
+   raise exception 'FAIL vault: a change of the locked fields naming no field wasn''t logged: %',res->'fields'; end if;
+
+  -- A private vault: the reader keeps a login in their own private scope, which they alone add, open and remove. An
+  -- administrator neither lists it, changes it nor adds to that scope, and the reader's list offers the scope first.
+  pv:=(okb_private.add_scope('auth_test_vault_private','Vault test private','Rolled-back fixture',true,r,h2,'Vault test')->>'scope_id')::uuid;
+  plid:=gen_random_uuid();
+  res:=okb_tests.vault_as(r,'save_login',jsonb_build_object('new_login_id',plid,'scope',pv,'service','Vault test private bank',
+   'username','me@example.com','locked_fields',lk,'shares',jsonb_build_object(r,sk)));
+  if res->>'saved'<>'added' or res->'login'->>'private'<>'true' then raise exception 'FAIL vault: the reader''s private login gave %',res; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  res:=okb.okb_find_logins();
+  execute 'reset role';
+  if res->'scopes'->0->>'scope_id'<>pv::text or res->'scopes'->0->>'private'<>'true' or jsonb_array_length(res->'scopes')<>1
+   or not exists(select 1 from jsonb_array_elements(res->'logins') x where x->>'login_id'=plid::text and x->>'keeps'='true') then
+   raise exception 'FAIL vault: the reader''s list gave %',res; end if;
+  if okb_tests.vault_as(r,'open',jsonb_build_object('login',plid))->>'shared_key'<>sk then raise exception 'FAIL vault: the reader didn''t open their private login'; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h2,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  res:=okb.okb_find_logins();
+  execute 'reset role';
+  if exists(select 1 from jsonb_array_elements(res->'logins') x where x->>'login_id'=plid::text) or exists(select 1 from jsonb_array_elements(res->'scopes') x where x->>'scope_id'=pv::text) then
+   raise exception 'FAIL vault: an administrator lists the private login or its scope'; end if;
+  res:=okb_tests.vault_as(h2,'save_login',jsonb_build_object('login_id',plid,'locked_fields',lk,'shares',jsonb_build_object(h2,sk),'fields',jsonb_build_array('password')));
+  if res->>'refused' is distinct from 'true' then raise exception 'FAIL vault: an administrator changed a private login'; end if;
+  res:=okb_tests.vault_as(h2,'save_login',jsonb_build_object('new_login_id',gen_random_uuid(),'scope',pv,'service','Vault test intruder',
+   'username','x@example.com','locked_fields',lk,'shares',jsonb_build_object(h2,sk)));
+  if res->>'refused' is distinct from 'true' then raise exception 'FAIL vault: an administrator added a login to a private scope'; end if;
+  execute 'set local role authenticated';
+  res:=okb.okb_remove_login(plid);
+  execute 'reset role';
+  if res->>'refused' is distinct from 'true' then raise exception 'FAIL vault: an administrator removed a private login'; end if;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  res:=pg_temp.raised(okb.okb_remove_login(plid));
+  execute 'reset role';
+  if res->>'removed'<>'true' or exists(select 1 from okb_private.login_share where login_id=plid) then
+   raise exception 'FAIL vault: the reader didn''t remove their private login with its copies: %',res; end if;
+
+  -- The audit log gives the vault's events to an administrator, and nothing holds the password.
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',h2,'role','authenticated')::text,true);
+  execute 'set local role authenticated';
+  res:=jsonb_build_object('items','[]'::jsonb); msg:=null;
+  loop
+   declare page jsonb:=okb.okb_get_audit(started,clock_timestamp()+interval '1 minute',msg,100);
+   begin res:=jsonb_set(res,'{items}',(res->'items')||(page->'items')); msg:=page->>'next_cursor'; end;
+   exit when msg is null;
+  end loop;
+  execute 'reset role';
+  if not exists(select 1 from jsonb_array_elements(res->'items') x where x->>'event'='vault_made')
+   or not exists(select 1 from jsonb_array_elements(res->'items') x where x->>'event'='login_shared')
+   or not exists(select 1 from jsonb_array_elements(res->'items') x where x->>'event'='login_unshared')
+   or not exists(select 1 from jsonb_array_elements(res->'items') x where x->>'event'='vault_restored')
+   or not exists(select 1 from jsonb_array_elements(res->'items') x where x->>'event'='vault_restore_cancelled')
+   or not exists(select 1 from jsonb_array_elements(res->'items') x where x->>'event'='vault_recovery_removed')
+   or not exists(select 1 from jsonb_array_elements(res->'items') x where x->>'event'='vault_recovery_made') then
+   raise exception 'FAIL vault: the audit log misses vault events: it gives % of %',(select array_agg(distinct x->>'event') from jsonb_array_elements(res->'items') x
+    where x->>'event' like 'vault%' or x->>'event' like 'login%'),(select array_agg(distinct e.event) from okb_private.shared_login_event e where e.at>=started); end if;
+  if res::text like '%Stored-check%' or exists(select 1 from okb_private.shared_login l where l::text like '%Stored-check%')
+   or exists(select 1 from okb_private.login_share l where l::text like '%Stored-check%') or exists(select 1 from okb_private.vault_key l where l::text like '%Stored-check%')
+   or exists(select 1 from okb_private.shared_login_event l where l::text like '%Stored-check%') or exists(select 1 from okb.refusal_event where problem like '%Stored-check%') then
+   raise exception 'FAIL vault: a password is in the audit log or a vault table'; end if;
+  raise notice 'ok - the password vault keeps and gives only locked data, to the right person, through login-open alone';
+  perform set_config('request.jwt.claims','{}',true);
+  raise exception using errcode='PHT50',message='Rollback vault fixtures';
+ exception when sqlstate 'PHT50' then null;
+ end;
+end $vault$;
+
 -- The parts the checks run in, in order. Each part's suites finish in under 45 seconds: inside the
 -- business analyst agent's statement_timeout, and inside the Supabase SQL Editor's limit, which is
 -- over 70 seconds. Suite 23 runs in a part with only suite 35: its saves take longer as OKB grows.
@@ -5941,7 +6311,7 @@ create function okb_tests.part_list() returns table(part int, suites text[]) lan
   (2,array['suite_06_history','suite_07_plan_boundary','suite_08_scoped_grants','suite_09_grant_expiry','suite_10_actor_history',
    'suite_11_provisioning','suite_12_grants','suite_13_files','suite_14_search','suite_15_record_deletion','suite_16_applications',
    'suite_17_own_record_and_paging','suite_18_audit','suite_19_reference','suite_21_find_records','suite_22_sign_ins']),
-  (3,array['suite_23_task_functions','suite_35_refusal_log','suite_41_logins','suite_44_connectors','suite_45_provider_actors','suite_46_maintenance_access','suite_47_master_data','suite_48_person_connector_secrets','suite_49_slack_approvals']),
+  (3,array['suite_23_task_functions','suite_35_refusal_log','suite_41_logins','suite_44_connectors','suite_45_provider_actors','suite_46_maintenance_access','suite_47_master_data','suite_48_person_connector_secrets','suite_49_slack_approvals','suite_50_vault']),
   (4,array['suite_24_record_move','suite_25_scope_rename','suite_26_own_records','suite_27_scope_delete',
    'suite_28_advisors','suite_29_owners','suite_31_links_through_state','suite_33_permission_checks','suite_34_private_scopes','suite_36_access_templates',
    'suite_37_administration_and_plugin_scopes','suite_38_second_factor','suite_39_graph_reader','suite_40_private_sessions','suite_43_own_records_set'])
@@ -6015,4 +6385,4 @@ end $run$;
 
 revoke execute on all functions in schema okb_tests from public, anon, authenticated, service_role;
 
-comment on function okb_tests.run() is 'okb_tests 1.19.0';
+comment on function okb_tests.run() is 'okb_tests 1.20.0';
