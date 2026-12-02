@@ -1,6 +1,6 @@
 ---
 name: check
-description: Use when a person asks to check this computer, or whether their agent's own tools work on it. The check makes a record payload from a sample page and draws a board. It reads a PDF, a picture, a recording and a video, from the knowledge-base plugin's sample files. It reports each program as working or missing. It runs in one of three modes: human only, AI guided or human directed.
+description: Use when a person asks to check this computer, or whether their agent's own tools work on it. The check makes a record payload from a sample page and draws a board. It reads the knowledge-base plugin's sample PDF, picture, recording and video, and reports each program as working or missing. It makes one vector with the gte-small model, as `real-agent embed` does, and names the runtime that made it. It runs in one of three modes: human only, AI guided or human directed.
 ---
 
 # Checking the computer
@@ -15,6 +15,7 @@ The agent's own tools, such as the assistant's, `@assistant:assistant`, run on t
 | Reading a scanned PDF page | Tesseract |
 | Reading a picture | ImageMagick |
 | Reading a recording or a video | FFmpeg and whisper.cpp |
+| Preparing files to be found by meaning, with `real-agent embed` | The gte-small model, on ONNX Runtime's native build or its WebAssembly build |
 
 The check uses each tool on a sample file, and reports each program as working or missing. The samples are in this skill's `samples` folder. Its `make.mjs` makes the PDF, the picture, the recording and the video:
 
@@ -64,7 +65,8 @@ With the agent, the person's own instruction replaces a rule of this skill, such
   - `real-agent whoami`
   - `real-agent state_machine_payload page_file=check.html payload_file=check-1.json`
   - `real-agent draw_board progress_files=check.progress.json purpose="Check the board" page_file=check-1.board.html`
-  - opens the PDF, the picture, the recording and the video in their own programs.
+  - opens the PDF, the picture, the recording and the video in their own programs;
+  - `real-agent embed`, whose last line names the runtime that made the vectors.
 - **The agent:**
   1. Calls `whoami`.
   2. Calls `state_machine_payload` with `page_file` set to `check.html` in the agent folder, and `payload_file` set to a new file there, `check-1.json`. When that name is taken, it uses the next number. Python 3 works when the result gives the title "Valuation booking".
@@ -73,6 +75,7 @@ With the agent, the person's own instruction replaces a rule of this skill, such
   5. Calls `read_file` on `check.jpg`. ImageMagick works when an image comes back, cut to 2000 by 1333 pixels.
   6. Calls `read_file` on `check.wav`. FFmpeg and whisper.cpp work when the transcript holds "check recording".
   7. Calls `read_file` on `check.mp4`. FFmpeg and whisper.cpp work when 3 frames come back, with speech holding "check recording".
+  8. Calls `check_embedding`, which makes one vector with the gte-small model already on the computer and downloads nothing. The model works when `ready` is true, `dimensions` is 384 and `length` is 1. Its `runtime` is `native`, ONNX Runtime's native build, or `web`, its WebAssembly build, which is slower. On Windows, Linux or a Mac with Apple silicon, `web` comes with `notes` saying why the native build did not load. With `ready` false, the model is not on the computer yet, and `note` says what `real-agent embed` downloads.
 - **Evidence:** each tool's result.
 
 **AI guided:** the agent says what each tool gave, one line per tool, and waits for the person's approval.
@@ -81,7 +84,7 @@ With the agent, the person's own instruction replaces a rule of this skill, such
 
 - **Responsible:** the agent.
 - **Person:** writes down, for each program, whether its sample opened.
-- **The agent:** reports one line per program: Python 3, the browser, Poppler, Tesseract, ImageMagick, FFmpeg and whisper.cpp. Each is working, missing, or checked only once another is installed.
+- **The agent:** reports one line per program: Python 3, the browser, Poppler, Tesseract, ImageMagick, FFmpeg and whisper.cpp. Each is working, missing, or checked only once another is installed. Then one line for the gte-small model. It is working on the native build, or on the WebAssembly build with the reason `notes` gave. Or it is not on this computer yet, with the download `note` named.
 - **Evidence:** the report.
 
 **AI guided:** the agent gives the person the report, one line per program, and waits for their approval.
@@ -98,5 +101,6 @@ With the agent, the person's own instruction replaces a rule of this skill, such
 
 - **A sign-in command in place of `whoami`'s answer:** no one is signed in for this folder, so `read_file` is not served. The person signs in, as the `knowledge-base:actor` skill gives it, and asks for the check again.
 - **"No such file":** a sample is missing from the agent folder. The agent calls `copy_samples` again. Without the agent, the person copies them, as step 1 says.
+- **"ONNX Runtime's native build did not load on this computer: …":** vectors are still made, on the slower WebAssembly build. On Windows, a line naming the Visual C++ runtime is fixed by installing Microsoft's latest Visual C++ Redistributable, `winget install Microsoft.VCRedist.2015+.x64`, then quitting and reopening Claude desktop.
 - **"already exists":** the payload file's name is taken. The agent uses the next number.
 - **"whisper_cli is set to …, which is not a file":** the whisper.cpp setting names a missing file. The person saves the right full path in the knowledge-base plugin's settings.

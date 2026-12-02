@@ -7,7 +7,8 @@
 // `fit_stack` gives the catalogue's options that fit an agency's firm profile, and `fill_routine` writes a payload of one
 // of Real Agent's routines with its settings filled from the profile, both from lib/stack.mjs.
 // `check_text` runs the humanizer plugin's checks, copied beside this file, on a text there. `copy_samples` copies
-// the check skill's samples into the folder.
+// the check skill's samples into the folder. `check_embedding` makes one vector with gte-small, as real-agent embed
+// makes them, and names the runtime that made it.
 // Every page the tools draw or write takes the firm's brand, read with readBrand each time, from the knowledge-base
 // plugin's styles/: the brand's --brand- properties, then the kind's stylesheet, after the page's own style, with the brand's
 // logo. That is `draw_state_machine`, `draw_graph`, `draw_board` and `draw_search`, which a person reads on screen, and
@@ -26,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { check as humanizerCheck } from "./humanizer-checks.mjs";
 import { logoHtml, printStyle, realAgentBrand, screenStyle } from "./brand.mjs";
 import { catalogueOf, fillMasterLists, fillRoutine, fitStack } from "./stack.mjs";
+import { embeddingReady, firstDownloadMB, loadModel } from "./embedding.mjs";
 
 const SKILLS = fileURLToPath(new URL("../../skills/", import.meta.url));
 // The board's and graph's scripts and shells, which stay with the plugin while their skills are served by Real Agent's connector.
@@ -174,7 +176,7 @@ export const TOOLS = [
   },
   {
     name: "draw_sop",
-    description: "Write a standard operating procedure for one routine, as an A4 page ready for print_pdf, from its version in force, which okb_routine_in_force names: the version and its approval on the first page, then its purpose, its trigger, each of its states with who, what, the tool, the checks and its run attributes, the handovers, the exceptions, the drawn state machine and the glossary terms it uses. A version that is not the one in force is refused. Every path is a full path directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before printing the page. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it takes Real Agent's look and mark. Returns the page's path and size, the counts, outline_file, picture_file, the number of findings and look, brand or real-agent, never the page's content.",
+    description: "Write a standard operating procedure for one routine, as an A4 page ready for print_pdf, from its version in force, which okb_routine_in_force names: the version, who saved it and when on the first page, then its purpose, its trigger, each of its states with who, what, the tool, the checks and its run attributes, the handovers, the exceptions, the drawn state machine and the glossary terms it uses. A version that is not the one in force is refused. Every path is a full path directly inside the agent folder, and the page is a new file there; nothing is replaced. Beside the page it writes the page's outline, <name>.outline.md, and, where a Chromium browser is found, its picture, <name>.png. Read both before printing the page. Where the person is signed in and OKB holds the firm's Brand record in General, the page takes its palette, fonts and logo; otherwise it takes Real Agent's look and mark. Returns the page's path and size, the counts, outline_file, picture_file, the number of findings and look, brand or real-agent, never the page's content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -294,6 +296,11 @@ export const TOOLS = [
   {
     name: "copy_samples",
     description: "Copy the check skill's sample files, check.html, check.progress.json, check.pdf, check.jpg, check.wav and check.mp4, from the knowledge-base plugin into the agent folder, for the check of this computer. A file of a sample's name already in the agent folder is left as it is. Returns copied, the names copied, already, the names already there as the sample, and differs, the names already there with other content.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "check_embedding",
+    description: "Make one vector of a fixed sentence with the gte-small model on this computer, as real-agent embed makes file search's vectors, for the check of this computer. It downloads nothing and needs no sign-in. Returns ready false, with what real-agent embed downloads once, while the model is not on this computer. Otherwise returns ready true, the runtime that made the vector, native for ONNX Runtime's native build or web for its WebAssembly build, the vector's dimensions, 384, and length, 1, the milliseconds it took with the model's load, and why the native build did not load where it did not.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -860,10 +867,21 @@ export function createTools({ agentFolder = null, readBrand = null }) {
         return asContent({ ...rest, sheets: JSON.parse(output).sheets });
       }
       if (name === "copy_samples") return asContent(copySamples());
+      if (name === "check_embedding") return asContent(await checkEmbedding());
       return asContent({ ok: false, problem: `No such tool: ${name}` });
     } catch (err) {
       return asContent({ ok: false, problem: `${name} failed: ${err instanceof Error ? err.message : String(err)}` });
     }
+  }
+
+  /** One vector of a fixed sentence, made with the model already on this computer, and the runtime that made it. */
+  async function checkEmbedding() {
+    if (!embeddingReady()) return { ok: true, ready: false, note: `The gte-small model is not on this computer yet. real-agent embed downloads it once, about ${firstDownloadMB()} MB.` };
+    const started = Date.now(), notes = [];
+    const model = await loadModel({ download: false, say: line => notes.push(line) });
+    const vector = await model.embed("The courier collects the parcels on Friday morning.");
+    return { ok: true, ready: true, runtime: model.runtime, dimensions: vector.length, length: Math.round(Math.hypot(...vector) * 1000) / 1000,
+      milliseconds: Date.now() - started, ...(notes.length ? { notes } : {}) };
   }
 
   return { TOOLS, callTool };

@@ -8091,11 +8091,12 @@ revoke create on schema okb_private from okb_identity;
 -- ===================================================================
 
 -- ===================================================================
--- 8ac. A routine's version in force. Upgrades 0013-routine-in-force and 0016-routine-in-force-later-links.
+-- 8ac. A routine's version in force. Upgrades 0013-routine-in-force, 0016-routine-in-force-later-links and 0027-routine-in-force-latest-version.
 -- ===================================================================
 grant create on schema okb to okb_reader;
 set role okb_reader;
--- Each routine of the model p_model that is in force, or the one p_routine names by its id, its name, or both, in any
+-- A model's routines as its approvals put them in force, for the one place that still asks an administrator's approval: a
+-- master list's proposal, which okb_master_apply reads. Each routine of the model p_model that an approval puts in force, or the one p_routine names by its id, its name, or both, in any
 -- case. A routine is a routine or route_group node of a version; a version with neither is one routine, named by the
 -- version's title. An approval is a version of a decision record, made, with its decision text and decided_on set,
 -- that links to a version of the model with supports. It approves the routine its title names as ", routine <id>
@@ -8108,7 +8109,7 @@ set role okb_reader;
 -- decided_on, then the latest save. The answer is null when the actor may not read the model, and names each routine's
 -- version, the change_no okb_get_record takes as p_cutoff to read it, its approval and who made it, and how many newer
 -- versions of the model wait for their own approval.
-create or replace function okb.okb_routine_in_force(p_model uuid, p_routine text default null) returns jsonb
+create or replace function okb.okb_approved_version(p_model uuid, p_routine text default null) returns jsonb
 language plpgsql stable security definer set search_path=pg_catalog as $$
 declare m okb.record; latest okb.record_version; result jsonb;
 begin
@@ -8166,10 +8167,51 @@ begin
  into result from in_force f;
  return result;
 end $$;
+-- Each routine of the model p_model that is in force, or the one p_routine names by its id, its name, or both, in any
+-- case. A routine is a routine or route_group node of a version; a version with neither is one routine, named by the
+-- version's title, when it holds a state: a model with no start, activity, end, dead_end or gap node, such as a brand, a
+-- glossary term or a master list's proposal, is no routine. A saved routine is in force at once: the routines of the model's latest version are the ones in force,
+-- each at that version, with no approval. approval is null and newer_versions is 0, as before. saved_by and saved_on give
+-- who saved that version and when, and saved_by_name their name. A decision linked to a version with supports changes
+-- nothing. The answer is null when the actor may not read the model, and names each routine's version, the change_no
+-- okb_get_record takes as p_cutoff to read it, and who saved it and when.
+create or replace function okb.okb_routine_in_force(p_model uuid, p_routine text default null) returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare m okb.record; latest okb.record_version; result jsonb;
+begin
+ perform okb_private.read_actor();
+ select * into m from okb.record where record_id=p_model and kind='model' and deleted_at is null;
+ if not found then return null; end if;
+ select * into latest from okb.record_version where record_id=p_model order by change_no desc limit 1;
+ if not found then return null; end if;
+ with grouped as (
+  select coalesce(n->'attributes'->>'reference','') ref,n->>'label' label,n->>'type' rtype,coalesce(n->'attributes'->>'plugin','') plugin
+  from jsonb_array_elements(case when jsonb_typeof(latest.payload->'graph'->'nodes')='array' then latest.payload->'graph'->'nodes' else '[]'::jsonb end) n
+  where n->>'type' in ('routine','route_group')),
+ routines as (
+  select g.*,btrim(case when g.ref='' then g.label else g.ref||' '||g.label end) rname from grouped g
+  union all
+  select '',latest.title,'model','',latest.title where not exists(select 1 from grouped)
+   and exists(select 1 from jsonb_array_elements(case when jsonb_typeof(latest.payload->'graph'->'nodes')='array' then latest.payload->'graph'->'nodes' else '[]'::jsonb end) n
+    where n->>'type' in ('start','activity','end','dead_end','gap'))),
+ in_force as (
+  select r.* from routines r
+  where p_routine is null or lower(btrim(p_routine)) in (lower(r.rname),lower(r.ref),lower(r.label)))
+ select jsonb_build_object('model_id',m.record_id,'scope_id',m.scope_id,'title',latest.title,
+  'latest_version_id',latest.version_id,'latest_version_number',latest.version_number,
+  'routines',coalesce(jsonb_agg(jsonb_build_object(
+   'routine',jsonb_build_object('reference',f.ref,'name',f.label,'type',f.rtype,'plugin',f.plugin),
+   'version_id',latest.version_id,'version_number',latest.version_number,'change_no',latest.change_no,'model_kind',latest.payload->>'model_kind',
+   'approval',null,'saved_by',latest.executor_actor_id,'saved_by_name',okb_private.actor_name(latest.executor_actor_id),
+   'saved_on',to_char(latest.recorded_at at time zone 'UTC','YYYY-MM-DD'),'newer_versions',0)
+   order by f.ref='',f.ref,lower(f.label)),'[]'::jsonb))
+ into result from in_force f;
+ return result;
+end $$;
 reset role;
 revoke create on schema okb from okb_reader;
-revoke all on function okb.okb_routine_in_force(uuid,text) from public, anon;
-grant execute on function okb.okb_routine_in_force(uuid,text) to authenticated;
+revoke all on function okb.okb_routine_in_force(uuid,text), okb.okb_approved_version(uuid,text) from public, anon;
+grant execute on function okb.okb_routine_in_force(uuid,text), okb.okb_approved_version(uuid,text) to authenticated;
 notify pgrst, 'reload schema';
 
 -- ===================================================================
@@ -9108,14 +9150,14 @@ notify pgrst, 'reload schema';
 -- proposes its own: a model record with one master_table node, one master_field node per field and one master_source node
 -- per system and account the list is loaded from. A field's type is one of a closed list. okb_master_apply, the one
 -- function that makes or changes a master table, runs as okb_owner, only for the version of the proposal an administrator's
--- decision approved, as okb_routine_in_force names it, and only adds: a table, its link table of each system's own IDs,
+-- decision approved, as okb_approved_version names it, and only adds: a table, its link table of each system's own IDs,
 -- and columns. A field the approved version no longer holds is retired: its column and its data stay, and no read or save
 -- shows it. Each table belongs to the proposal's scope, and its rows are read with a read grant there on models, made with
 -- create and changed with edit, as records are. Every change to a row is kept in okb_private.master_row_version.
 create schema if not exists okb_master authorization okb_owner;
 revoke all on schema okb_master from public;
 -- The functions below run as okb_owner, which reads the actor as every read does, and the version in force.
-grant execute on function okb_private.read_actor(), okb.okb_routine_in_force(uuid,text) to okb_owner;
+grant execute on function okb_private.read_actor(), okb.okb_approved_version(uuid,text) to okb_owner;
 
 set role okb_owner;
 -- Each master table: its proposal, the version of it applied, and its load schedule.
@@ -9469,7 +9511,7 @@ reset role;
 -- ---- Making a master table ----
 set role okb_owner;
 -- Makes or changes the master table of an approved proposal, as okb_owner, to match the version in force: the version
--- of the proposal that an administrator's decision approved, as okb_routine_in_force names it. It adds the table, its
+-- of the proposal that an administrator's decision approved, as okb_approved_version names it. It adds the table, its
 -- link table and each new field's column, and retires each field that version no longer holds, keeping its data. A field
 -- keeps its type once its table has it. Refused for a proposal the person may not read, for a person who is not an
 -- administrator and holds no edit on models in its scope, for an actor whose saves each need a person's approval, for one
@@ -9488,7 +9530,7 @@ begin
   raise exception 'Making a master table needs edit on models in %, or an administrator',okb_private.scope_name(rec.scope_id) using errcode='42501';
  end if;
  if a.requires_human_approval then raise exception 'Every save by this actor needs a person''s approval. A person makes the master table' using errcode='42501'; end if;
- f:=okb.okb_routine_in_force(p_proposal);
+ f:=okb.okb_approved_version(p_proposal);
  if f is null then raise exception 'Scope or record unavailable' using errcode='42501'; end if;
  select x into r from jsonb_array_elements(f->'routines') x order by x->'approval'->>'decided_on' desc, (x->>'version_number')::int desc limit 1;
  if r is null then raise exception 'No decision approves a version of this proposal yet, so no master table is made' using errcode='42501'; end if;
@@ -11644,7 +11686,7 @@ grant execute on function okb_private.open_login_for(uuid,text,timestamptz) to s
 
 notify pgrst, 'reload schema';
 
-insert into okb_private.schema_upgrade(id) values ('0001-baseline'), ('0002-administration-and-plugin-scopes'), ('0003-guides-scope'), ('0004-invitation-codes'), ('0005-set-based-lookups'), ('0006-second-factor'), ('0007-graph-reader'), ('0008-private-sessions'), ('0009-real-agent-template'), ('0010-save-version-check'), ('0011-cost-growth'), ('0012-waiting-for-classes'), ('0013-routine-in-force'), ('0014-shared-logins'), ('0015-own-records-set'), ('0016-routine-in-force-later-links'), ('0017-connectors'), ('0018-provider-actors'), ('0019-maintenance-access'), ('0020-client-master-data'), ('0021-embed-on-the-device'), ('0022-person-connector-secrets'), ('0023-slack-approvals'), ('0024-actor-provider-in-get-actor'), ('0025-vault-keys'), ('0026-vault-only');
+insert into okb_private.schema_upgrade(id) values ('0001-baseline'), ('0002-administration-and-plugin-scopes'), ('0003-guides-scope'), ('0004-invitation-codes'), ('0005-set-based-lookups'), ('0006-second-factor'), ('0007-graph-reader'), ('0008-private-sessions'), ('0009-real-agent-template'), ('0010-save-version-check'), ('0011-cost-growth'), ('0012-waiting-for-classes'), ('0013-routine-in-force'), ('0014-shared-logins'), ('0015-own-records-set'), ('0016-routine-in-force-later-links'), ('0017-connectors'), ('0018-provider-actors'), ('0019-maintenance-access'), ('0020-client-master-data'), ('0021-embed-on-the-device'), ('0022-person-connector-secrets'), ('0023-slack-approvals'), ('0024-actor-provider-in-get-actor'), ('0025-vault-keys'), ('0026-vault-only'), ('0027-routine-in-force-latest-version');
 
 -- ===================================================================
 -- Next: bootstrap.sql creates the first administrator, the first scope

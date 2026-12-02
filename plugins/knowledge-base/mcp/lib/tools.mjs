@@ -19,7 +19,7 @@ import { agentFiles, agentJson, callFunction, callRpc, currentUser, downloadObje
 import { sessionFolderStatus } from "./session-folder.mjs";
 import { posixQuote, powershellQuote, shellQuote } from "./shell-quote.mjs";
 import { CONNECT_TOOL, callSystem, MASTER_LOAD_TOOL, openConnect, startMasterLoad, SYSTEM_TOOL } from "./system.mjs";
-import { embeddingReady, ensureModel, ensureRuntime, loadModel } from "./embedding.mjs";
+import { embeddingReady, ensureDownloads, firstDownloadMB, loadModel } from "./embedding.mjs";
 
 // The marketplace every client's plugins are installed from, as cli/releases.mjs names it.
 const MARKETPLACE_NAME = "real-agent";
@@ -199,7 +199,7 @@ export const TOOLS = [
   },
   {
     name: "embed_files",
-    description: "Make file search's vectors on this computer, for the parts of the firm's files waiting for one in the scopes where the person may open files and add or change them, only after the person's yes. It runs real-agent embed signed in as the person: the first run downloads the gte-small model and the packages that run it, about 165 MB, once; then it claims 50 parts at a time, makes each one's vector, and keeps it in OKB. It stops when nothing waits, or after 10 minutes. Returns what real-agent embed printed: how many vectors it made, of parts, sentences and entities, and how many still wait, for them or for someone who may change files where they only read. Until a part has its vector, search finds it by its words.",
+    description: "Make file search's vectors on this computer, for the parts of the firm's files waiting for one in the scopes where the person may open files and add or change them, only after the person's yes. It runs real-agent embed signed in as the person: the first run downloads the gte-small model and the packages that run it once, about 235 MB, or 165 MB on an Intel Mac; then it claims 50 parts at a time, makes each one's vector, and keeps it in OKB. It stops when nothing waits, or after 10 minutes. Returns what real-agent embed printed: how many vectors it made, of parts, sentences and entities, and how many still wait, for them or for someone who may change files where they only read. Until a part has its vector, search finds it by its words.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -360,7 +360,7 @@ export function createTools({ ref, email, agentFolder = null, defaultSchema = nu
   /** The uploaded file's vectors, made on this computer once the worker has taken its text, and how that went. */
   async function embedUpload(id) {
     if (typeof id !== "string" || !id) return { state: "unknown", note: "Storage gave no id for the file, so its vectors are made by real-agent embed." };
-    if (!embeddingReady()) return { state: "not_embedded", note: "The gte-small model is not on this computer yet, so the file is found by its words once its text is taken. real-agent embed downloads the model once, about 165 MB, and makes the file's vectors." };
+    if (!embeddingReady()) return { state: "not_embedded", note: `The gte-small model is not on this computer yet, so the file is found by its words once its text is taken. real-agent embed downloads the model once, about ${firstDownloadMB()} MB, and makes the file's vectors; if no computer does within an hour, the firm's hosted worker makes them.` };
     try {
       const { embedWaiting, UPLOAD_EMBED_MS, UPLOAD_WAIT_MS } = await import(EMBED.href);
       const model = await loadModel({ download: false });
@@ -369,7 +369,7 @@ export function createTools({ ref, email, agentFolder = null, defaultSchema = nu
       if (done.file === null) return { state: "not_indexed", note: "File search does not index this bucket." };
       if (done.stopped === "text not taken yet") return { state: "waiting_for_text", note: "The file's text was not taken within 2 minutes. It is found by its words once it is, and by its meaning once real-agent embed makes its vectors." };
       if (done.file?.state !== "extracted") return { state: done.file?.state ?? "unknown", note: done.file?.error ?? "File search has no text of this file." };
-      return { state: "embedded", vectors: made, note: done.stopped === "time limit"
+      return { state: "embedded", vectors: made, runtime: model.runtime, note: done.stopped === "time limit"
         ? "Some of the file's parts are still waiting for their vectors: real-agent embed makes them. Until then, they are found by their words."
         : "The file is found by its words and by its meaning." };
     } catch (err) {
@@ -440,7 +440,7 @@ export function createTools({ ref, email, agentFolder = null, defaultSchema = nu
   async function embedFiles() {
     const command = ["node", quote(OKB_COMMAND), "embed", "--project", quote(ref), "--email", quote(email)].join(" ");
     if (!process.env.OKB_EMBED_STAND_IN) {
-      try { await ensureRuntime(); await ensureModel(); }
+      try { await ensureDownloads(); }
       catch (err) { return { ok: false, problem: `The gte-small model could not be downloaded: ${err instanceof Error ? err.message : String(err)}. The person can run it in a terminal: ${command}` }; }
     }
     return new Promise(done => {

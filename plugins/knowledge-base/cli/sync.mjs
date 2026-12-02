@@ -38,7 +38,7 @@ import { pathToFileURL } from "node:url";
 import { check, downloadRelease, isPluginScope, listReleases, MARKETPLACE_NAME, OWN_PLUGIN_NAMES, pluginScope, RELEASE_NAME, unfinished, workflowPlugin } from "./releases.mjs";
 import { callRpc } from "../mcp/lib/session.mjs";
 import { openAccess } from "./okb-session.mjs";
-import { ACTOR_FILE } from "../mcp/lib/actor-file.mjs";
+import { ACTOR_FILE, FOLDER_MARK, readActorFile, writeFolderMark } from "../mcp/lib/actor-file.mjs";
 import { madeBySetup } from "../mcp/lib/session-folder.mjs";
 import { shellQuote } from "../mcp/lib/shell-quote.mjs";
 
@@ -520,6 +520,22 @@ export const isOldAdminAgent = (agent, env = process.env) => typeof agent === "s
 export const ADMIN_AGENT = "business-analyst:business-analyst";
 
 /**
+ * Writes the folder mark into the home folder, and each folder in it or in a folder in it, whose actor file names `ref`
+ * and that has no mark naming it yet. sync calls it once a signed Real Agent release has come from `ref`'s Plugins
+ * scope, which shows `ref` is a Real Agent project. A folder signed in before the mark existed gets it so. Returns the
+ * folders marked.
+ */
+export function markFolders(ref, home = homedir()) {
+  const marked = [];
+  for (const folder of [home, ...homeFolders(home)]) {
+    if (readActorFile(folder)?.value?.project_ref !== ref) continue;
+    try { if (JSON.parse(readFileSync(join(folder, FOLDER_MARK), "utf8"))?.project_ref === ref) continue; } catch {}
+    try { if (writeFolderMark(folder, ref)) marked.push(folder); } catch { /* the folder keeps no mark, and no button */ }
+  }
+  return marked;
+}
+
+/**
  * Moves each folder in the home folder, or in a folder in it, whose .claude/settings.json names the database admin, to
  * the business analyst, keeping every other setting, and installs the business-analyst plugin when it is not installed.
  * Returns one line for each folder moved, and one for an install that failed.
@@ -790,6 +806,7 @@ async function syncSteps(argv, { cwd = process.cwd(), home = homedir(), say, run
     return moved.failed ? 1 : 0;
   }
   say(to ? `Your copy in ${local} is now release ${to}${from ? `, from ${from}` : ""}.` : `Your copy in ${local} is up to date, at release ${from}.`);
+  markFolders(session.ref, home);
   // Each workflow plugin whose own scope the person's grants reach.
   let workflows = { added: [], removed: [], failed: [], passed: [] };
   try { workflows = await syncWorkflows(session.access, local); }

@@ -1,4 +1,4 @@
--- file_search checks 1.5.0
+-- file_search checks 1.6.0
 -- File search: checks that file-search.sql works as its skill says, installed as a stored
 -- function. Install this file as postgres, after file-search.sql, then run the checks with:
 --   select file_search.run_checks();
@@ -40,6 +40,13 @@ begin
   jsonb_build_array(
   jsonb_build_object('ordinal',0,'place','page 1','body','Wholesale price list for spring bedding, including duvets.'),
   jsonb_build_object('ordinal',1,'place','page 2','body','Delivery charges apply to orders under fifty pounds.')));
+ -- The worker leaves a chunk for a computer until its file's text has waited worker_wait(), an hour unless changed.
+ if file_search.worker_wait()>interval '0' and (exists(select 1 from file_search.claimable_chunk where version_id=fv)
+   or exists(select 1 from file_search.claim_chunks(50) c join file_search.chunk k on k.chunk_id=c.chunk_id where k.version_id=fv)) then
+  raise exception 'FAIL the worker may take a chunk whose file''s text was taken a moment ago'; end if;
+ update file_search.chunk set attempts=0, last_attempt_at=null where version_id=fv;
+ -- From here the checks claim as the worker does once the wait is over, with no wait for the run.
+ update file_search.worker_settings set worker_wait=interval '0';
  -- The project's own chunks may be waiting too, so the checks claim until theirs come, or nothing is
  -- left to claim.
  n:=0;
@@ -743,4 +750,4 @@ end $checks$;
 
 revoke execute on function file_search.run_checks() from public, anon, authenticated, service_role;
 
-comment on function file_search.run_checks() is 'file_search checks 1.5.0';
+comment on function file_search.run_checks() is 'file_search checks 1.6.0';

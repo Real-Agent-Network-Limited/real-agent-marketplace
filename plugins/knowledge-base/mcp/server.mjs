@@ -5,7 +5,7 @@
 // gives what the session's folder holds, and `copy_to_agent_folder`. It also draws and prints pages from what the
 // database returns, on files directly inside the agent folder: `draw_graph`, `draw_search`, `draw_board`,
 // `draw_state_machine`, `state_machine_payload`, `draw_reference`, `draw_sop`, `report_page`, `print_pdf`,
-// `embed_pictures`, `create_workbook`, `edit_workbook`, `copy_samples` and `check_text`, from lib/pages.mjs, in the
+// `embed_pictures`, `create_workbook`, `edit_workbook`, `copy_samples`, `check_embedding` and `check_text`, from lib/pages.mjs, in the
 // firm's brand where OKB holds its Brand record, from lib/brand.mjs. `run_code`, from
 // lib/code.mjs, runs Python or JavaScript on the agent folder's files, signed in or not.
 //

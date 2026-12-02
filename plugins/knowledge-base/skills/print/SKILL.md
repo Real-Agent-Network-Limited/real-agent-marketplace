@@ -1,6 +1,6 @@
 ---
 name: print
-description: Use when a person asks for the glossary, the data dictionary or an SOP for a routine as a PDF, or asks to print any document or a deck. The agent writes the glossary or data dictionary from OKB's current rows, or an SOP from the routine's version in force, as an A4 page in the agent folder with the knowledge-base plugin's `draw_reference` or `draw_sop` tool. It writes any other document, such as a report, as a page itself. It prints the page with the knowledge-base plugin's `print_pdf` tool, to an A4 PDF or a deck's 16:9 slides, and checks the PDF before giving it.
+description: Use to print the glossary, the data dictionary, a routine's SOP, or any other document or deck, as a PDF. The agent writes the glossary or data dictionary from OKB's current rows with `draw_reference`. It writes an SOP from the routine's version in force with `draw_sop`. Each is an A4 page in the agent folder, and any other document, such as a report, is a page it writes itself. It prints the page with the knowledge-base plugin's `print_pdf` tool, to an A4 PDF or a deck's 16:9 slides, and checks the PDF before giving it.
 ---
 
 # Printing to PDF
@@ -41,17 +41,19 @@ The agent, such as the assistant, `@assistant:assistant`, runs the scripts throu
 
 ## The firm's brand
 
-The firm's brand is its logo, colours and fonts. OKB keeps it as one `model` record in General, titled `Brand`, with `model_kind` `observed_current`. `draw_reference`, `draw_sop`, `report_page` and `embed_pictures` with `style` `deck` read it each time, as the signed-in person, and so do the drawn pages, `draw_state_machine`, `draw_graph`, `draw_board` and `draw_search`. A new version of the record changes the next page. With no `Brand` record, no grant to read models in General, or no one signed in, the page takes Real Agent's own look, the colours of `tokens.css`, as the connector's cards do. Each tool's answer gives `look`: `brand` or `real-agent`.
+The firm's brand is its logo, colours and fonts. OKB keeps it as one `model` record in General, titled `Brand`, with `model_kind` `observed_current`. `draw_reference`, `draw_sop`, `report_page` and `embed_pictures` with `style` `deck` read it each time, as the signed-in person, and so do the drawn pages, `draw_state_machine`, `draw_graph`, `draw_board` and `draw_search`. A new version of the record changes the next page.
 
-A page takes the brand's light palette, its fonts and its logo above the title. A deck takes the same, with the logo on the title slide and at the start of each slide's foot. Where the firm gives no logo, the page takes Real Agent's mark there, `styles/mark.svg`. A drawn page, read on screen, takes the brand's light and dark palettes, the accent on its top edge, and the logo or the mark before its title, which assembles with `styles/mark.css` as the page opens. Paper keeps the mark still.
+A page may find no `Brand` record, no grant to read models in General, or no one signed in. It then takes Real Agent's own look, the colours of `tokens.css`, as the connector's cards do. Each tool's answer gives `look`: `brand` or `real-agent`.
+
+A page takes the brand's light palette, its fonts and its logo above the title. A deck takes the same, with the logo on the title slide and at the start of each slide's foot. Where the firm gives no logo, the page takes Real Agent's mark there, `styles/mark.svg`. A drawn page, read on screen, takes the brand's light and dark palettes and the accent on its top edge. It shows the logo or the mark before its title, and the mark assembles with `styles/mark.css` as the page opens. Paper keeps the mark still.
 
 The knowledge-base plugin's `styles/` folder holds the stylesheets. `tokens.css` names each colour and typeface once, as a custom property starting `--brand-`, with Real Agent's own values. `page-brand.css`, `report-brand.css` and `deck-brand.css` style a page, a report and a deck from those properties alone, and `screen-brand.css` a drawn page. `mark.svg` and `mark.css` are Real Agent's mark and its animation, which the connector's `make-cards.mjs` writes from `brand/real-agent/`. `card-brand.css` styles the cards of Real Agent's connector. The tools set the properties from the brand record, after the page's own style, so the templates hold neutral values.
 
 The record's `graph` holds one node, `id` `brand`, `type` `brand`, `label` the firm's name. Its `attributes` hold:
 
-- `palette`: `light` and `dark`, each with `ink`, the text; `paper`, the page; `muted`, secondary text; `rule`, borders; `accent`, the logo's own colour; and `accent_text`, the accent deepened until it reads on `paper` at 4.5 to 1. Each is `#` and six hex digits.
+- `palette`: `light` and `dark`. Each holds `ink`, the text; `paper`, the page; `muted`, secondary text; and `rule`, borders. Each also holds `accent`, the logo's own colour, and `accent_text`, the accent deepened until it reads on `paper` at 4.5 to 1. Each colour is `#` and six hex digits.
 - `fonts`: `heading` and `body`, each with `family`, `source`, `google` or `system`, and `fallback`, such as `Georgia, serif`.
-- `logo`: `bucket` `general`, `path`, the logo's file in General, `alt`, the firm's name, and `data_address`, a PNG, JPEG, GIF or WebP copy at most 200 pixels across, as `data:image/png;base64,...`. Its `dark` is the logo for dark mode. It is needed only when the logo's text is dark, since black text barely shows on a card in dark mode. It holds `path`, `brand/logo-dark.png` in General, and `data_address`, by the same rules. A card in dark mode shows it in place of the logo. A card in light mode, a printed page and a deck show the logo. Without a logo, `dark` is left out.
+- `logo`: `bucket` `general`, `path`, the logo's file in General, and `alt`, the firm's name. Its `data_address` is a PNG, JPEG, GIF or WebP copy at most 200 pixels across, as `data:image/png;base64,...`. Its `dark` is the logo for dark mode. It is needed only when the logo's text is dark, since black text barely shows on a card in dark mode. It holds `path`, `brand/logo-dark.png` in General, and `data_address`, by the same rules. A card in dark mode shows it in place of the logo. A card in light mode, a printed page and a deck show the logo. Without a logo, `dark` is left out.
 
 The record is saved as any other, with the records skill, once the person approves it. A value that is not a colour, a font's name or a picture's data address is left out.
 
@@ -69,7 +71,7 @@ With the agent, the person's own instruction replaces a rule of this skill, such
 
 ## 1. Print the glossary or the data dictionary
 
-The glossary lists the firm's terms, its classes and its relationships, each with its meaning and other names; a relationship also names its two classes. The data dictionary lists each record kind with its class and meaning, and each field with its type, whether it is required, the glossary term it holds and the systems it comes from. Each is printed from the current rows in the `reference` scope, at the time it is read.
+The glossary lists the firm's terms, its classes and its relationships, each with its meaning and other names; a relationship also names its two classes. The data dictionary lists each record kind with its class and meaning. It lists each field with its type and whether it is required, with the glossary term it holds and the systems it comes from. Each is printed from the current rows in the `reference` scope, at the time it is read.
 
 - **Responsible:** the agent, for the person who asked. The person must be able to read the `reference` scope.
 
@@ -89,19 +91,21 @@ The glossary lists the firm's terms, its classes and its relationships, each wit
    - **Person:** runs `real-agent print_pdf page_file=<full path>/glossary.html pdf_file=<full path>/glossary.pdf`.
    - **The agent:** calls `print_pdf` with `page_file` and `pdf_file`, as full paths.
 6. **Check the PDF and give it,** as section 4 says. The PDF's paper is A4, and its page count is in the result.
+   - **Person:** checks the PDF as section 4's Person lines say.
+   - **The agent:** checks the PDF as section 4 says, and gives it to the person.
 - **Evidence:** the reference file, the page's counts and findings, and the PDF's path, page count and paper.
 
 **AI guided:** the agent gives the person the counts and the outline before printing, and waits for their approval.
 
 ## 2. Print an SOP for one routine
 
-An SOP is printed from the routine's version in force, as the records skill's "The routine in force" sets it out. Its first page names that version and the approval that put it in force. It holds the routine's purpose and its trigger. For each of its states it gives who does it, what they do, the tool, the checks and its run attributes. Then come the handovers, the exceptions, the drawn state machine, and the glossary terms it uses.
+An SOP is printed from the routine's version in force, as the records skill's "The routine in force" sets it out. Its first page names that version, who saved it and when. It holds the routine's purpose and its trigger. For each of its states it gives who does it, what they do, the tool, the checks and its run attributes. Then come the handovers, the exceptions, the drawn state machine, and the glossary terms it uses.
 
 - **Responsible:** the agent, for the person who asked. The person must be able to read the routine's model and its decisions, and the `reference` scope.
 
 1. **Find the version in force.**
    - **Person:** names the routine. Without the agent, they find the model with `real-agent okb_find_records p_kind=model p_title="<words of the routine's name>"`, then run `real-agent okb_routine_in_force p_model=<model record id> p_routine="<routine id or name>" result_file=<routine>-in-force.json`.
-   - **The agent:** finds the model as records section 2 says, and calls `okb_routine_in_force` with `p_model`, `p_routine` and `result_file` set to a new file in the agent folder. When it names no routine, no version is in force, and the agent says so and prints nothing. When it names more than one, the agent asks which one.
+   - **The agent:** finds the model as records section 2 says, and calls `okb_routine_in_force` with `p_model`, `p_routine` and `result_file` set to a new file in the agent folder. When it names no routine, the latest saved version of the model holds none, and the agent says so and prints nothing. When it names more than one, the agent asks which one.
 2. **Read the version in force into a file.**
    - **Person:** runs `real-agent okb_get_record p_record_id=<model record id> p_cutoff=<its change_no> result_file=<routine>-model.json`.
    - **The agent:** calls `okb_get_record` with `p_record_id`, the routine's `change_no` as `p_cutoff`, and `result_file` set to a new file in the agent folder.
@@ -114,23 +118,25 @@ An SOP is printed from the routine's version in force, as the records skill's "T
 5. **Write the SOP page.**
    - **Person:** runs `real-agent draw_sop record_file=<routine>-model.json in_force_file=<routine>-in-force.json glossary_file=glossary.json picture_file=<routine>-machine.png page_file=<routine>-sop.html`.
    - **The agent:** calls `draw_sop` with `record_file`, `in_force_file`, `glossary_file`, `picture_file` and a new `page_file`, as full paths.
-6. **Check the outline and its findings.** The outline names the version in force and its approval. It lists the purpose, the trigger, and each state with who does it, the tool and the checks. It also lists the handovers, the exceptions, the state machine's picture and the terms the SOP uses. Its findings are:
+6. **Check the outline and its findings.** The outline names the version in force, who saved it and when. It lists the purpose, the trigger, and each state with who does it, the tool and the checks. It also lists the handovers, the exceptions, the state machine's picture and the terms the SOP uses. Its findings are:
    - a start or step state with no one named as doing it;
    - a state the model says nothing of, with no description of what is done;
    - a routine with no start state, so the SOP names no trigger.
    - **Person:** reads `<routine>-sop.outline.md`, with its findings at the end, and the picture `<routine>-sop.png`.
-   - **The agent:** checks the page as the board skill's "Check the page before giving it" says. It gives the person each finding. A finding in the model is put right in a new version of the model. It prints as the SOP once the routine's owner approves it.
+   - **The agent:** checks the page as the board skill's "Check the page before giving it" says. It gives the person each finding. A finding in the model is put right in a new version of the model. It prints as the SOP once the new version is saved.
 7. **Print the page.**
    - **Person:** runs `real-agent print_pdf page_file=<full path>/<routine>-sop.html pdf_file=<full path>/<routine>-sop.pdf`.
    - **The agent:** calls `print_pdf` with `page_file` and `pdf_file`, as full paths.
 8. **Check the PDF and give it,** as section 4 says. The result's `pictures` holds the state machine's picture.
-- **Evidence:** the approval's `record_id` and `version_id`, and the version in force's `version_id`. Then the model and glossary files, the state machine page and its picture, and the SOP's outline and findings. Then the PDF's path, page count, paper and pictures.
+   - **Person:** checks the PDF as section 4's Person lines say.
+   - **The agent:** checks the PDF as section 4 says, and gives it to the person.
+- **Evidence:** who saved the version in force and when, and its `version_id`. Then the model and glossary files, the state machine page and its picture, and the SOP's outline and findings. Then the PDF's path, page count, paper and pictures.
 
-**AI guided:** before drawing, the agent gives the person the routine, its version in force and its approval, and waits for their approval. It gives the outline and findings before printing, and waits again.
+**AI guided:** before drawing, the agent gives the person the routine, its version in force and who saved it, and waits for their approval. It gives the outline and findings before printing, and waits again.
 
 Refusals from `draw_sop`:
 
-- "no version of the routine is in force": no approval of the routine supports a version. The routine's owner approves one with the approve skill.
+- "no version of the routine is in force": the latest saved version of the model holds no such routine. Save it in the model first.
 - "the in-force file names … routines": call `okb_routine_in_force` again with `p_routine` for the one to print.
 - "the model file holds version …, not …, the version in force": read the version in force with `okb_get_record` and its `change_no` as `p_cutoff`.
 - "the model version holds no routine …": the in-force file is for another model. Read both for the same model.
@@ -152,6 +158,8 @@ Refusals from `draw_sop`:
    - **Person:** runs `real-agent print_pdf page_file=<full path>.html pdf_file=<full path>.pdf`.
    - **The agent:** calls `print_pdf` with `page_file` and `pdf_file`, as full paths.
 4. **Check the PDF and give it,** as section 4 says.
+   - **Person:** checks the PDF as section 4's Person lines say.
+   - **The agent:** checks the PDF as section 4 says, and gives it to the person.
 
 **AI guided:** the agent gives the person the page's text before printing, and waits for their approval.
 

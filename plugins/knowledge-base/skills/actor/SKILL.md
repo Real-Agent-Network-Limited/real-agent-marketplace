@@ -11,13 +11,23 @@ through the knowledge-base plugin's tools. OKB is the `okb` schema in the firm's
 operation stored in the project's database, such as `okb_get_scopes`, and `rpc` calls one through
 Supabase's REST API.
 
-Changes go through the assistant, `@assistant:assistant`, or for an administrator
+Changes go through the person's agent, `@assistant:assistant`, or for an administrator
 the business analyst, `@business-analyst:business-analyst`. Each asks before each change. A session that is
 neither does not make changes itself with these tools.
 
 An **actor** is a person, an agent or an application with access to the project. An actor signs in as a **Supabase
 Auth user**: an account with an email address and password. What the actor may do is what OKB
 grants that account.
+
+## Choose the mode
+
+The person chooses the mode.
+
+- **Human only:** the person follows the Person lines below, without the agent. They run each tool with the `real-agent` command, and open a file in its own program.
+- **AI guided:** the person asks the agent to guide them. Before each step, the agent says what the step does and shows the Person line. It follows its own line with the person watching, or asks the person to follow theirs.
+- **Human directed:** the person tells the agent what to do. The agent follows its lines for each step the person directs.
+
+Each step below gives a **Person** line and a line for the agent.
 
 ## The owner's setup folder
 
@@ -38,11 +48,13 @@ connected again as "Connect a folder again" says.
 
 - **Responsible:** the firm's owner.
 - **Person:** none in this skill. They carry on with setup.
-- **Agent:** calls `check_plugins` before any step of section 1 or 2 in a folder with no sign-in. In the
+- **The agent:** calls `check_plugins` before any step of section 1 or 2 in a folder with no sign-in. In the
   owner's setup folder, it says in one sentence that this is the owner's setup folder. Then it loads
   `business-analyst:setup` with the `Skill` tool, and follows it. It asks for no email, project address
   or publishable key, and gives no sign-in or `real-agent setup` command.
 - **Evidence:** `check_plugins`'s `sessionFolder`, and the setup skill's first step.
+
+**AI guided:** the agent says this is the owner's setup folder, and hands over to the setup skill, which guides the owner from there.
 
 ## 1. One folder per person
 
@@ -98,7 +110,7 @@ function real-agent { node "$env:USERPROFILE\.claude\plugins\marketplaces\real-a
   real-agent setup --folder <folder> --email <email> --url <project URL> --key <publishable key>
   ```
 
-  It makes the folder, and sets the folder's agent, the assistant
+  It makes the folder, and sets the folder's agent, `@assistant:assistant`,
   unless `--agent <plugin>:<agent>` names another. It installs that agent's plugin from the
   real-agent marketplace, and signs the person in, which writes the actor file. The project URL and
   publishable key come from the project administrator; without `--url` and `--key`, the sign-in asks
@@ -131,11 +143,13 @@ function real-agent { node "$env:USERPROFILE\.claude\plugins\marketplaces\real-a
   Claude Code refuses an empty value, and then saves none of the command's settings. The whisper.cpp
   settings apply in every folder.
 
-- **Agent:** none. The folder and the settings belong to the person.
+- **The agent:** none. The folder and the settings belong to the person.
 - **Evidence:** `real-agent setup`'s lines, and the agent's `whoami` result.
 
 The plugin needs Node.js 26 on the computer that runs the agent. `real-agent setup` stops on another
 version, and names the command that installs it.
+
+**AI guided:** the agent gives the person the setup command, and says which of their own values goes in place of each angle bracket. It waits for them to say it has run.
 
 ## 2. Sign-in
 
@@ -183,11 +197,14 @@ A person can check the session without the agent:
 
   `--second-factor` adds an authenticator app to the account. The sign-in prints a secret and an
   address that starts `otpauth://`. The person adds the secret to the app, then types the app's code.
+
   Adding an app ends the account's other sessions, and each of the person's other folders is signed
   in again.
-- **Agent:** calls `whoami`. If it responds with a sign-in command, gives the person that command
+- **The agent:** calls `whoami`. If it responds with a sign-in command, gives the person that command
   exactly, and waits until they say it is done. `whoami`'s `secondFactor` is true for a sign-in that gave a code.
 - **Evidence:** the command's "Signed in as" line, and the agent's `whoami` result.
+
+**AI guided:** the agent gives the person the sign-in command, and waits for them to say it has run. It then calls `whoami` and names who is signed in.
 
 ## 3. Tools
 
@@ -219,7 +236,7 @@ In a folder with no one signed in, the plugin serves only its page tools, `run_c
   agent, the person runs each tool with the `real-agent` command. In the folder that holds the file,
   `real-agent upload_file bucket=<bucket> path=<path in the bucket> file=<file>` uploads it.
   `real-agent list_files bucket=<bucket> prefix=<folder>` lists a folder.
-- **Agent:** calls the tools as the actor. A refusal from OKB, or from Storage, is the actor's
+- **The agent:** calls the tools as the actor. A refusal from OKB, or from Storage, is the actor's
   permissions at work, and should be reported as it came. `rpc` calls a function in the `okb`
   schema when the call names no schema. Uploads read files directly in the agent folder, not in a
   folder within it. The agent uploads a file from where it is. A file the person shares in the chat
@@ -236,13 +253,15 @@ In a folder with no one signed in, the plugin serves only its page tools, `run_c
   named.
 - **Evidence:** each tool's result, quoted.
 
+**AI guided:** the agent shows the table of files before each upload, and waits for the person's yes.
+
 ## A folder added to the session
 
 The person can add a folder of their own to a session when they start it, such as their Downloads
 folder. Claude Code writes the folders added at the start in the session's transcript, and the knowledge-base
 plugin's hook reads them there. A folder added during a session is read in a new session.
 
-The assistant and the business analyst read such a folder, read only. They find its files with
+Both agents, `@assistant:assistant` and the business analyst, read such a folder, read only. They find its files with
 `Glob` and `Grep`, each given the folder's full path as `path`, and read a file with `Read`. They
 write and change files in the agent folder alone. The agent copies a file into the agent folder with
 `copy_to_agent_folder`, after the person's agreement. It then uploads the copy, or works on it with
@@ -282,8 +301,8 @@ true is connected again here, as any other.
      - The email: the account the folder's earlier sessions signed in as, or else the knowledge-base plugin's
        settings.
      - The agent: the folder's agent setting, or the agent of its earlier sessions, or else the agent
-       the folder's name points to: the business analyst for a name with "admin" in it, and the
-       assistant otherwise.
+       the folder's name points to: the business analyst for a name with "admin" in it, and
+       `@assistant:assistant` otherwise.
    - The agent names the email and the agent with where each came from, in one line. When `command`
      is null, it asks for the email before it gives the command.
 3. **Run the command in the Terminal.**
@@ -349,9 +368,11 @@ PowerShell window and a new session.
 - **Responsible:** the person who gives the agent the file.
 - **Person:** puts the file directly in the agent folder, and asks for what is to be made from it.
   Without the agent, opens the file in its own program.
-- **Agent:** calls `read_file` with the file's full path. It reads the file only for what the
+- **The agent:** calls `read_file` with the file's full path. It reads the file only for what the
   person asked. A refusal is reported as it came, with the line that adds a missing program.
 - **Evidence:** the `read_file` result.
+
+**AI guided:** the agent names the file it will read and what it will make from it, and waits for the person's yes.
 
 ## Downloading a file
 
@@ -367,25 +388,29 @@ folder, and the reply gives its full path, size, type and SHA-256. The agent can
 - **Responsible:** the person who asks for the file.
 - **Person:** asks for the file by its bucket and path, and opens it in the agent folder. Without the
   agent, runs `real-agent download_file bucket=<bucket> path=<path> file=<new file>` in the agent folder.
-- **Agent:** calls `download_file` with the bucket, the path and the full path of a new file directly
+- **The agent:** calls `download_file` with the bucket, the path and the full path of a new file directly
   in the agent folder. Tells the person where the file is. A refusal is reported as it came.
 - **Evidence:** the `download_file` result.
 
+**AI guided:** the agent names the file and the new file's path, and waits for the person's yes before downloading.
+
 ## Search results
 
-In a project with file search set up, an agent searches the files the actor may open by calling `call_function` with the name `file-search`. Once the gte-small model is on the computer, the plugin makes the question's vector there and sends it as `embedding`, as the records skill's section 23 says. It takes `{"query": "...", "bucket": "<bucket>", "limit": 1-50, "explain": true}`, of which only `query` is needed. A search's reply holds each hit's whole section, and is often too long for the agent to be shown. The agent gives each search a `result_file`, a new file in the agent folder, and reads it with `read_file`. The search returns:
+In a project with file search set up, an agent searches the files the actor may open by calling `call_function` with the name `file-search`. Once the gte-small model is on the computer, the plugin makes the question's vector there. It sends the vector as `embedding`, as the records skill's section 23 says. The function takes `{"query": "...", "bucket": "<bucket>", "limit": 1-50, "explain": true}`, of which only `query` is needed.
+
+A search's reply holds each hit's whole section, and is often too long for the agent to be shown. The agent gives each search a `result_file`, a new file in the agent folder, and reads it with `read_file`. The search returns:
 
 - `hits`: each with its `bucket`, `file`, `place`, `snippet`, `found`, `fusion_score`, and `section`. `found` lists the ways that found it: `words`, `meaning` and `graph`. `section` is the position in `sections` of the section it falls in. `place` is a Markdown file's heading path, a page or a sheet, where the file has one. `ranks` gives the hit's rank in each of `words`, `meaning` and `graph`, null for a way that did not find it. `similarity` is its similarity to the question, 0 to 1, where the meaning search found it, and `graph_weight` its weight where the graph found it;
 - `reference_hits`: the top hits from the buckets the project ranks apart, ranked on their own, in a search that names no bucket. They have the same shape as `hits`. In OKB, the reference scope's bucket is ranked apart, so these are the hits in the files kept in the reference scope. The glossary itself is a table, not a file, and is read with `okb_get_reference`, as the reference skill says. Each list holds up to the search's `limit`. A search that names a bucket returns an empty `reference_hits`. A search that names no bucket leaves out the buckets searched only by name. In OKB, those are each person's sessions scope. Real Agent's guides are in the Guides scope's bucket, `guides`, which every actor reads. A search across every scope finds them among `hits`. A search naming `guides` finds them alone;
 - `graph` in a hit's `found`: the graph search found it. The hit then names its `entities` and `relations`. These are the things the hit's part names, and the links between them, that the search reached from the question. Each has its `steps` from the things nearest the question, and the part's own `description` of it;
 - `sections`: each section a hit in either list falls in, whole and once. The reference hits' sections come first, each in the order of its best hit. Each has its `bucket`, `file`, `place`, `text` and `truncated`. A section is a Markdown file's part under a heading, a PDF's page, a sheet, or the whole of any other file. `truncated` is true when the section was longer than a search returns, 8,000 characters. Its `text` is then the part of the section around its hits. A sheet's part starts with the sheet's first row, its column names, and holds whole rows. Any other part holds whole paragraphs. Such a section also has `start` and `end`, the part's place in the section, and `length`, the section's own. Its `before` and `after` count the characters left out on each side. The section's `text` is the passage to answer from; a hit's `snippet` shows where in it the search matched;
-- `stages`: how many chunks each search found, how many were merged and returned, and how many files and chunks are still waiting for, or have failed, their text or their vector. `graph_seeds` lists the things nearest the question that the graph search started from, each with its `entity_id`. `graph_walk` lists each link the graph search walked, in order. Each gives `from` and `from_name`, the thing it was walked from, and `relation` and its `keywords`. It gives `to` and `to_name`, the thing it reached, and its `step` and `weight`. Each of a hit's `entities` has its `entity_id` too. `awaiting_extraction` counts the parts waiting for an agent to read them for the graph. The agent names them and offers to read them, as the records skill's section 18 says. Through Real Agent's connector, `waiting_for_classes` true means the graph reader is on but the glossary has no class, so OKB reads none of them. The records skill's section 18 says what to do then. `awaiting_entity_vector` counts the things still waiting for their vector. `unsupported` and `no_text` count the files search cannot read. `unreadable` lists up to 20 of them the actor may open, each with its `bucket`, `file`, `state` and `error`. The `error` is the reason to tell the person. As `failed_worker_runs`, how many of the worker's runs went wrong in the last day and left work unfinished. A file or chunk such a run took is still waiting, or it took none. A run drops out once its work is done. `worker_problems` lists those runs, newest first. Each has its `job`, `called_at`, `answered_at`, `status`, `problem` and `files`. `files` holds each file the run took that the actor may open, with its `bucket` and `file`. `in_flight` is true for the file the run was at when it stopped;
+- `stages`: how many chunks each search found, and how many were merged and returned. It also counts the files and chunks still waiting for their text or their vector, and those whose text or vector failed. `graph_seeds` lists the things nearest the question that the graph search started from, each with its `entity_id`. `graph_walk` lists each link the graph search walked, in order. Each gives `from` and `from_name`, the thing it was walked from, and `relation` and its `keywords`. It gives `to` and `to_name`, the thing it reached, and its `step` and `weight`. Each of a hit's `entities` has its `entity_id` too. `awaiting_extraction` counts the parts waiting for an agent to read them for the graph. The agent names them and offers to read them, as the records skill's section 18 says. Through Real Agent's connector, `waiting_for_classes` true means the graph reader is on but the glossary has no class, so OKB reads none of them. The records skill's section 18 says what to do then. `awaiting_entity_vector` counts the things still waiting for their vector. `unsupported` and `no_text` count the files search cannot read. `unreadable` lists up to 20 of them the actor may open, each with its `bucket`, `file`, `state` and `error`. The `error` is the reason to tell the person. As `failed_worker_runs`, how many of the worker's runs went wrong in the last day and left work unfinished. A file or chunk such a run took is still waiting, or it took none. A run drops out once its work is done. `worker_problems` lists those runs, newest first. Each has its `job`, `called_at`, `answered_at`, `status`, `problem` and `files`. `files` holds each file the run took that the actor may open, with its `bucket` and `file`. `in_flight` is true for the file the run was at when it stopped;
 - `degraded`: why the semantic search did not run, or empty when both ran;
 - with `"explain": true`, `chunk` on each hit: its own part in its section's `text`, as `start` and `end`, in characters from 0. It is null where the section's part leaves it out. Each section's `marked` is its `text` with each of the question's words between the characters U+E000 and U+E001, null for a question with no words to search. Each hit also has `sentences`: the sentences of its own part that have their vectors. A person's sessions scope keeps no sentence vectors, so its hits have none. Each sentence has its `start` and `end` in its section's `text`, and its `similarity` to the question, 0 to 1. `explain_ms` is the time the measuring took, and `stages`' `awaiting_sentence_vector` counts the sentences still waiting for their vectors. The knowledge-base plugin's `draw_search` draws the result as a page, as the graph skill's section 5 says.
 
 ## File deletion
 
-A file deleted from its bucket drops out of search at once, but its text and embeddings stay in the database, where no user's search can reach them. They go only when the file is purged.
+A file deleted from its bucket drops out of search at once. Its text and embeddings stay in the database, where no user's search can reach them. They go only when the file is purged.
 
 An agent removes a file for good by calling `call_function` with the name `file-search-purge` and a body of `{"bucket": "<bucket>", "file": "<the file's path>"}`. Storage deletes the file only if OKB's rules let the signed-in user delete it; only then are the file's text and embeddings deleted too. The answer says how many chunks went, or why Storage kept the file.
 

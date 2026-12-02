@@ -1,12 +1,27 @@
 import type { Register } from 'claude-code'
 
+import { folderFiles, isRealAgentFolder } from './folder.ts'
 import { makeColors } from './make-colors.js'
 import { HOME_TEXT, LOOK } from './look.mjs'
 
 const { theme } = makeColors(LOOK)
 
 export const register: Register = on => {
+  let shown = false
+
   on('session.start', async ($, e, next) => {
+    const files = folderFiles(e.cwd)
+    const read = async (path: string) => {
+      try {
+        return await $.fs.read(path)
+      } catch {
+        return null
+      }
+    }
+    shown = isRealAgentFolder(await read(files.settings), await read(files.actor), await read(files.mark))
+    if (!shown) {
+      return next(e)
+    }
     // A host that draws no theme, such as `claude plugin test`, has no $.theme.
     try {
       await $.theme.set({ colors: theme })
@@ -16,7 +31,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) {
+    if (!shown || e.props.hasSurvey) {
       return next(e)
     }
     const { Box, Button } = $.ui.resolve(e)

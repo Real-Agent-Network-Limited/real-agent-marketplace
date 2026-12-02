@@ -12,8 +12,10 @@ select vault.create_secret(replace(gen_random_uuid()::text || gen_random_uuid():
 select vault.create_secret('https://<project reference>.supabase.co', 'file_search_project_url',
  'The project''s own address, for the schedule''s calls to its hosted functions');
 
--- Every minute, fail exhausted rows and call file-search-worker while a file waits for its text. The vectors are made on
--- the computers of the people signed in, by the okb command, so the schedule calls no embed or graph job.
+-- Every minute, fail exhausted rows and call file-search-worker while a file waits for its text, and while a chunk or
+-- sentence has waited for its vector longer than file_search.worker_wait(), an hour unless changed. The vectors are made
+-- on the computers of the people signed in, by real-agent embed, first; the worker's embed job makes the ones no computer
+-- made in time. Entities' vectors are made on the computers alone, so the schedule calls no graph job.
 select cron.schedule('file-search-work', '* * * * *', 'select file_search.dispatch()');
 
 -- The graph reader's secret, which only the database and graph-reader read, and its schedule: every 15 minutes,

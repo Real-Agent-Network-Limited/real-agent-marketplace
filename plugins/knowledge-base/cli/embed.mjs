@@ -1,6 +1,8 @@
 // real-agent embed: makes file search's vectors on this computer, as the person signed in, for the parts of files in the
 // scopes where they may open files and add or change them. The hosted worker takes each file's text and cuts it into parts; this makes each
-// part's vector with gte-small, as ../mcp/lib/embedding.mjs loads it, and keeps it in OKB.
+// part's vector with gte-small, as ../mcp/lib/embedding.mjs loads it, and keeps it in OKB. It names the runtime that made
+// them: ONNX Runtime's native build where it loads, else the WebAssembly runtime. A chunk or sentence no computer makes
+// within an hour of waiting is made by the hosted worker.
 //
 //   node real-agent.mjs embed [--project <ref> --email <email>]
 //
@@ -14,8 +16,10 @@ export const EMBED_USAGE = `Usage: node real-agent.mjs embed [--project <ref> --
 
 embed makes the vectors file search compares a question with, on this computer, for the parts of your firm's files
 that are waiting for one, in the scopes where you may open files and add or change them. It signs in as you. The first run downloads the
-gte-small model and the packages that run it, about 165 MB, once. It stops when nothing waits, or after 10 minutes,
-and says how many parts it made a vector for and how many still wait. Until a part has its vector, search finds it by its
+gte-small model and the packages that run it once, about 235 MB on Windows, Linux and a Mac with Apple silicon, where
+ONNX Runtime's native build runs it, and about 165 MB on an Intel Mac, where its WebAssembly runtime does. It stops when
+nothing waits, or after 10 minutes, and says how many parts it made a vector for, how many still wait, and which
+runtime made them. A part that waits more than an hour is made by your firm's hosted worker instead. Until a part has its vector, search finds it by its
 words. SUPABASE_PROJECT_REF and SUPABASE_AUTH_EMAIL, set together, stand in for --project and --email. Without
 --project, a folder holding an actor file works as the person the file names.`;
 
@@ -100,8 +104,11 @@ async function keep(call, row, vector, problem) {
   }
 }
 
-/** The run's result in plain words, one line each. */
-export function describe(result) {
+/** The runtime that made the vectors, as describe names it. */
+export const RUNTIMES = { native: "ONNX Runtime's native build", web: "ONNX Runtime's WebAssembly build", "stand-in": "the tests' stand-in model" };
+
+/** The run's result in plain words, one line each, ending with the runtime that made the vectors when one is named. */
+export function describe(result, runtime) {
   const made = total(result.embedded);
   const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const kinds = `${count(result.embedded.chunk, "part", "parts")}, ${count(result.embedded.sentence, "sentence", "sentences")} and ${count(result.embedded.entity, "entity", "entities")}`;
@@ -115,6 +122,7 @@ export function describe(result) {
   const left = waitingCount(result.waiting);
   if (result.stopped === "time limit") lines.push(`Stopped after 10 minutes. ${left} still wait: run real-agent embed again to make them.`);
   else lines.push(left ? `${left} still wait, held by another computer or waiting to be tried again.` : "Nothing else waits.");
+  if (RUNTIMES[runtime]) lines.push(`Vectors are made on this computer with ${RUNTIMES[runtime]}.`);
   return lines;
 }
 
@@ -126,6 +134,6 @@ export async function runEmbed({ call, loadModel, say = line => process.stderr.w
   let result;
   try { result = await embedWaiting({ call, model }); }
   catch (err) { say(`real-agent embed stopped: ${message(err)}`); return 1; }
-  for (const line of describe(result)) print(line);
+  for (const line of describe(result, model.runtime)) print(line);
   return 0;
 }

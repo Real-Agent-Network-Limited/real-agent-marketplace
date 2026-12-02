@@ -74,6 +74,8 @@ create table file_search.chunk (
 );
 create index chunk_words on file_search.chunk using gin(words);
 create index chunk_waiting on file_search.chunk(last_attempt_at) where state='waiting';
+-- A computer's claim and the worker's walk the waiting chunks in this order, and stop at their limit.
+create index if not exists chunk_claim on file_search.chunk(chunk_id) where state='waiting' and attempts<5;
 
 -- Each section of a file's text, whole: a Markdown heading's part, a PDF page, a sheet, or the
 -- whole of any other file. A search returns the section around each of its hits.
@@ -108,6 +110,8 @@ create table if not exists file_search.chunk_sentence (
  unique (chunk_id, ordinal)
 );
 create index if not exists chunk_sentence_claim on file_search.chunk_sentence(last_attempt_at nulls first, chunk_id, ordinal) where state='waiting';
+-- A computer's claim walks the waiting sentences in this order, and stops at its limit.
+create index if not exists sentence_claim on file_search.chunk_sentence(chunk_id, ordinal) where state='waiting' and attempts<5;
 alter table file_search.chunk_sentence enable row level security;
 drop policy if exists "File search: files the user can open" on file_search.chunk_sentence;
 create policy "File search: files the user can open" on file_search.chunk_sentence for select to authenticated
@@ -600,9 +604,23 @@ begin
  return n;
 end $$;
 
+-- How long a chunk or sentence waits for a computer before the worker's embed job takes it.
+create table if not exists file_search.worker_settings (
+ only_row boolean primary key default true check (only_row),
+ worker_wait interval not null default interval '1 hour' check (worker_wait>=interval '0')
+);
+insert into file_search.worker_settings default values on conflict (only_row) do nothing;
+revoke all on file_search.worker_settings from public, anon, authenticated;
+create or replace function file_search.worker_wait() returns interval
+language sql stable set search_path=pg_catalog as $$
+ select coalesce((select s.worker_wait from file_search.worker_settings s), interval '1 hour')
+$$;
+revoke all on function file_search.worker_wait() from public, anon, authenticated;
+
 -- The rows a claim may take now: waiting, tried fewer than five times, and not in the last five
 -- minutes; for a chunk, of a version not retired or purged. The claims, the dispatcher and the
--- worker all read these, so they cannot disagree.
+-- worker all read these, so they cannot disagree. The worker takes a chunk only once its file's text
+-- has waited worker_wait() for a computer, and never one a computer's claim of the last 10 minutes holds.
 create view file_search.claimable_file with (security_invoker=true) as
  select w.* from file_search.file_version w
  where w.state='waiting' and w.attempts<5
@@ -610,7 +628,9 @@ create view file_search.claimable_file with (security_invoker=true) as
 create view file_search.claimable_chunk with (security_invoker=true) as
  select w.* from file_search.chunk w join file_search.file_version v on v.version_id=w.version_id
  where w.state='waiting' and v.state not in ('retired','purged') and w.attempts<5
-  and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes');
+  and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes')
+  and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
+  and coalesce(v.finished_at, '-infinity')<clock_timestamp()-file_search.worker_wait();
 revoke all on file_search.claimable_file, file_search.claimable_chunk from public, anon, authenticated;
 
 -- The worker functions. Only the file-search-worker hosted function calls them, connected as
@@ -692,9 +712,13 @@ create function file_search.claim_chunks(p_limit integer, p_call bigint default 
 returns table(chunk_id uuid, body text)
 language sql volatile set search_path=pg_catalog as $$
  with picked as materialized (
-  select w.chunk_id from file_search.chunk w join file_search.file_version v on v.version_id=w.version_id
-  where w.state='waiting' and v.state not in ('retired','purged') and w.attempts<5
+  select w.chunk_id from file_search.chunk w
+  where w.state='waiting' and w.attempts<5
    and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes')
+   and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
+   and exists (select 1 from file_search.file_version v
+    where v.version_id=w.version_id and v.state not in ('retired','purged')
+     and coalesce(v.finished_at, '-infinity')<clock_timestamp()-file_search.worker_wait())
   order by w.chunk_id limit greatest(1, least(p_limit, 50)) for update of w skip locked),
  claimed as (
   update file_search.chunk c set attempts=c.attempts+1, last_attempt_at=clock_timestamp()
@@ -723,18 +747,21 @@ begin
  return found;
 end $$;
 
--- The sentences a claim may take now, as for a chunk, once their chunk has its vector.
+-- The sentences a claim may take now, as for a chunk, once their chunk's vector has waited worker_wait().
 create or replace view file_search.claimable_sentence with (security_invoker=true) as
  select w.* from file_search.chunk_sentence w join file_search.chunk c on c.chunk_id=w.chunk_id
  join file_search.file_version v on v.version_id=c.version_id
  where w.state='waiting' and c.state='embedded' and v.state not in ('retired','purged') and w.attempts<5
-  and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes');
+  and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes')
+  and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
+  and coalesce(c.embedded_at, '-infinity')<clock_timestamp()-file_search.worker_wait();
 revoke all on file_search.claimable_sentence from public, anon, authenticated;
 
 -- The embed job takes sentences once no chunk waits, those never tried first, a chunk's together,
 -- from the index of waiting sentences. A retired file's sentences are retired, so the claim never
 -- walks past them. It takes sentences in that order while their lengths add up to no more than
 -- p_chars, and always one. It locks the next sentences no other claim holds before it adds up their lengths.
+-- It takes a sentence once its chunk's vector has waited worker_wait() for a computer.
 create or replace function file_search.claim_sentences(p_limit integer, p_chars integer)
 returns table(sentence_id uuid, body text)
 language sql volatile set search_path=pg_catalog as $$
@@ -743,6 +770,8 @@ language sql volatile set search_path=pg_catalog as $$
   from file_search.chunk_sentence w join file_search.chunk c on c.chunk_id=w.chunk_id
   where w.state='waiting' and c.state='embedded' and w.attempts<5
    and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes')
+   and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
+   and coalesce(c.embedded_at, '-infinity')<clock_timestamp()-file_search.worker_wait()
   order by w.last_attempt_at nulls first, w.chunk_id, w.ordinal limit greatest(1, least(p_limit, 50))
   for update of w skip locked),
  picked as materialized (
@@ -952,11 +981,10 @@ language sql stable set search_path=pg_catalog as $$
   and called_at>clock_timestamp()-interval '3 minutes')
 $$;
 
--- Called every minute by the schedule schedule.sql sets up. Records the worker's answers, fails
--- exhausted rows, then asks the worker to take text while a file waits and no run is already at
--- work on it. Vectors are made on the computers of the people signed in, by the okb command, so the
--- schedule asks for no embed or graph run. net and vault are Supabase's own, so this runs only once
--- schedule.sql has run.
+-- Called every minute by the schedule schedule.sql sets up. Records the worker's answers, fails exhausted rows, then
+-- asks the worker to take text while a file waits, and to make vectors while a chunk or sentence has waited past
+-- worker_wait() for a computer, each while no run of that job is already at work. net and vault are Supabase's own, so
+-- this runs only once schedule.sql has run.
 create or replace function file_search.dispatch() returns integer
 language plpgsql volatile set search_path=pg_catalog as $$
 declare address text; secret text; calls integer:=0;
@@ -968,6 +996,10 @@ begin
  if address is null or secret is null then raise exception 'Run schedule.sql first: the project address or worker secret is missing from Vault' using errcode='55000'; end if;
  if file_search.has_work('extract') and not file_search.job_running('extract') then
   perform file_search.call_worker('extract');
+  calls:=calls+1;
+ end if;
+ if file_search.has_work('embed') and not file_search.job_running('embed') then
+  perform file_search.call_worker('embed');
   calls:=calls+1;
  end if;
  return calls;
@@ -1637,7 +1669,8 @@ revoke all on function file_search.graph_month_cost(), file_search.graph_waiting
 revoke all on function file_search.graph_held_chunks() from public, anon;
 grant execute on function file_search.graph_held_chunks() to authenticated;
 
--- Each vector is made on the computer of a person signed in, by the okb command, never by a hosted function. A claim
+-- Each vector is made on the computer of a person signed in, by the real-agent command, and a chunk's or sentence's
+-- by file-search-worker only once it has waited worker_wait() for one. A claim walks chunk_claim or sentence_claim and
 -- takes waiting rows of the buckets the person may open, for that person, for 10 minutes: the chunks of each file's
 -- current content, then the sentences of chunks that have their vector, then the entities a chunk of those buckets
 -- names. With p_object, it takes only that file's chunks and sentences. Each claim counts an attempt, and a row tried
@@ -1654,6 +1687,15 @@ language sql stable set search_path=pg_catalog as $$
    where s.entity_id=p_entity and not o.bucket_id=any(p_buckets))
 $$;
 
+-- Whether a file is in one of the buckets. A function of its own, with its own search_path, so it is never inlined: a
+-- claim's planner then walks chunk_claim or sentence_claim in order and checks each part's bucket as it goes, instead of
+-- reading every waiting part of a small bucket and sorting them.
+create or replace function file_search.object_in_buckets(p_object uuid, p_buckets text[]) returns boolean
+language sql stable set search_path=pg_catalog as $$
+ select exists(select 1 from storage.objects o where o.id=p_object and o.bucket_id=any(p_buckets))
+$$;
+revoke all on function file_search.object_in_buckets(uuid,text[]) from public, anon, authenticated;
+
 create or replace function file_search.claim_for_device(p_claimant uuid, p_buckets text[], p_limit integer, p_object uuid default null)
 returns table(kind text, id uuid, body text)
 language plpgsql volatile set search_path=pg_catalog as $$
@@ -1663,11 +1705,12 @@ begin
  if n=0 or coalesce(cardinality(p_buckets), 0)=0 then return; end if;
  return query
  with picked as materialized (
-  select w.chunk_id from file_search.chunk w join file_search.file_version v on v.version_id=w.version_id
-  join storage.objects o on o.id=w.object_id
-  where w.state='waiting' and v.state not in ('retired','purged') and w.attempts<5
+  select w.chunk_id from file_search.chunk w
+  where w.state='waiting' and w.attempts<5
    and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
-   and o.bucket_id=any(p_buckets) and (p_object is null or w.object_id=p_object)
+   and (p_object is null or w.object_id=p_object)
+   and exists (select 1 from file_search.file_version v where v.version_id=w.version_id and v.state not in ('retired','purged'))
+   and file_search.object_in_buckets(w.object_id, p_buckets)
   order by w.chunk_id limit n for update of w skip locked),
  claimed as (
   update file_search.chunk c set attempts=c.attempts+1, last_attempt_at=clock_timestamp(), claimed_by=p_claimant, claimed_at=clock_timestamp()
@@ -1679,11 +1722,12 @@ begin
  if n=0 then return; end if;
  return query
  with picked as materialized (
-  select w.sentence_id from file_search.chunk_sentence w join file_search.chunk c on c.chunk_id=w.chunk_id
-  join storage.objects o on o.id=w.object_id
-  where w.state='waiting' and c.state='embedded' and w.attempts<5
+  select w.sentence_id from file_search.chunk_sentence w
+  where w.state='waiting' and w.attempts<5
    and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
-   and o.bucket_id=any(p_buckets) and (p_object is null or w.object_id=p_object)
+   and (p_object is null or w.object_id=p_object)
+   and exists (select 1 from file_search.chunk c where c.chunk_id=w.chunk_id and c.state='embedded')
+   and file_search.object_in_buckets(w.object_id, p_buckets)
   order by w.chunk_id, w.ordinal limit n for update of w skip locked),
  claimed as (
   update file_search.chunk_sentence s set attempts=s.attempts+1, last_attempt_at=clock_timestamp(), claimed_by=p_claimant, claimed_at=clock_timestamp()
@@ -1782,4 +1826,4 @@ revoke all on function file_search.entity_claimable(uuid,text[]), file_search.cl
  file_search.waiting_for_device(text[]) from public, anon, authenticated;
 
 -- The upgrades this build already contains, so a new project has none pending.
-insert into file_search.schema_upgrade(id) values ('0001-baseline'), ('0002-sentence-claim'), ('0003-graph-reader'), ('0004-claim-once'), ('0005-worker-budget'), ('0006-retired-chunks'), ('0007-embed-on-the-device') on conflict (id) do nothing;
+insert into file_search.schema_upgrade(id) values ('0001-baseline'), ('0002-sentence-claim'), ('0003-graph-reader'), ('0004-claim-once'), ('0005-worker-budget'), ('0006-retired-chunks'), ('0007-embed-on-the-device'), ('0008-claim-index-and-worker-wait') on conflict (id) do nothing;
