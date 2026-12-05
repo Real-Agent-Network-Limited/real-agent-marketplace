@@ -11684,9 +11684,3605 @@ revoke all on function okb_private.save_login(uuid,text,text,text,text,text,text
  from public, anon, authenticated;
 grant execute on function okb_private.open_login_for(uuid,text,timestamptz) to service_role;
 
+-- ===================================================================
+-- 8an. The job queue. Upgrade 0028-job-queue.
+-- ===================================================================
+-- Work runs in one of three lanes. A hosted job runs in a hosted function in the firm's own project, called by the
+-- schedule, once job_settings switches its kind on. A device job runs in real-agent work on the computer of a person
+-- signed in, between their turns, with Node and no Claude. A session job needs Claude, a connector or AI on the person's
+-- own plan, and runs in a Claude session when the person agrees. A job goes only to a person whose grants already
+-- cover its scope's files: the scopes okb_private.embedding_buckets() gives.
+
+create table if not exists okb_private.job (
+ job_id uuid primary key default gen_random_uuid(),
+ lane text not null check (lane in ('hosted','device','session')),
+ kind text not null check (kind ~ '^[a-z][a-z0-9_-]{0,62}$'),
+ scope_id uuid not null references okb.scope(scope_id) on delete cascade,
+ priority integer not null default 5 check (priority between 0 and 9),
+ dedupe_key text check (length(dedupe_key) between 1 and 500),
+ payload jsonb not null default '{}'::jsonb check (jsonb_typeof(payload)='object'),
+ admin_only boolean not null default false,
+ fallback_after interval check (fallback_after>=interval '0'),
+ state text not null default 'waiting' check (state in ('waiting','claimed','done','failed')),
+ attempts integer not null default 0 check (attempts>=0),
+ claimed_by uuid,
+ claimed_at timestamptz,
+ result jsonb,
+ error text,
+ created_at timestamptz not null default clock_timestamp(),
+ finished_at timestamptz,
+ constraint job_fallback_lane check (fallback_after is null or lane in ('device','hosted'))
+);
+create index if not exists job_waiting on okb_private.job(lane, priority, created_at) where state='waiting';
+create index if not exists job_claimed on okb_private.job(claimed_at) where state='claimed';
+create unique index if not exists job_open_dedupe on okb_private.job(dedupe_key)
+ where dedupe_key is not null and state in ('waiting','claimed');
+revoke all on okb_private.job from public, anon, authenticated;
+
+-- Each claim of a job, and its end, for the audit log: a job tried again has one row for each try.
+create table if not exists okb_private.job_claim (
+ claim_id uuid primary key default gen_random_uuid(),
+ job_id uuid not null references okb_private.job(job_id) on delete cascade,
+ claimed_by uuid not null,
+ claimed_at timestamptz not null default clock_timestamp(),
+ ended_at timestamptz,
+ outcome text check (outcome in ('done','error','released')),
+ error text
+);
+create index if not exists job_claim_job on okb_private.job_claim(job_id, claimed_at);
+create index if not exists job_claim_at on okb_private.job_claim(claimed_at);
+create index if not exists job_claim_ended on okb_private.job_claim(ended_at) where ended_at is not null;
+create index if not exists job_claim_open on okb_private.job_claim(job_id) where ended_at is null;
+revoke all on okb_private.job_claim from public, anon, authenticated;
+
+-- Which kinds of job run in a hosted function, one row each, all off until a routine step or an administrator switches
+-- one on. hosted_function names the function the schedule calls while one of its jobs waits in the hosted lane. An
+-- embed job names none: file search's own worker makes any vector still waiting after worker_wait, and jobs_dispatch
+-- closes the job.
+create table if not exists okb_private.job_settings (
+ kind text primary key check (kind ~ '^[a-z][a-z0-9_-]{0,62}$'),
+ hosted_on boolean not null default false,
+ hosted_function text check (hosted_function ~ '^[a-z][a-z0-9-]{0,62}$'),
+ changed_at timestamptz not null default clock_timestamp()
+);
+insert into okb_private.job_settings(kind) values ('embed'), ('connections') on conflict (kind) do nothing;
+revoke all on okb_private.job_settings from public, anon, authenticated;
+
+-- Adds a job, in the scope whose code p_scope gives, and returns its id. While a job with the same p_dedupe_key waits or
+-- is claimed, it adds none and returns that job's id. p_priority is 0 through 9, 0 first. p_fallback_after, for a device
+-- job, is how long it waits for a computer before it moves to the hosted lane.
+create or replace function okb_private.enqueue_job(p_lane text, p_kind text, p_scope text, p_payload jsonb default '{}'::jsonb,
+ p_priority integer default 5, p_dedupe_key text default null, p_admin_only boolean default false, p_fallback_after interval default null)
+returns uuid language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare sid uuid; id uuid;
+begin
+ select s.scope_id into sid from okb.scope s where s.code=p_scope;
+ if sid is null then raise exception 'No scope has the code %', p_scope using errcode='22023'; end if;
+ if p_fallback_after is not null and p_lane<>'device' then
+  raise exception 'Only a device job falls back to the hosted lane' using errcode='22023'; end if;
+ loop
+  insert into okb_private.job(lane, kind, scope_id, payload, priority, dedupe_key, admin_only, fallback_after)
+  values (p_lane, p_kind, sid, coalesce(p_payload, '{}'::jsonb), coalesce(p_priority, 5), p_dedupe_key, coalesce(p_admin_only, false), p_fallback_after)
+  on conflict (dedupe_key) where dedupe_key is not null and state in ('waiting','claimed') do nothing
+  returning job_id into id;
+  if id is not null then return id; end if;
+  select j.job_id into id from okb_private.job j where j.dedupe_key=p_dedupe_key and j.state in ('waiting','claimed');
+  if id is not null then return id; end if;
+ end loop;
+end $$;
+revoke all on function okb_private.enqueue_job(text,text,text,jsonb,integer,text,boolean,interval) from public, anon, authenticated;
+
+-- Whether a job's claim still holds: a claim lasts 10 minutes.
+create or replace function okb_private.job_claim_holds(p_claimed_at timestamptz) returns boolean
+language sql volatile set search_path=pg_catalog as $$
+ select p_claimed_at is not null and p_claimed_at>=clock_timestamp()-interval '10 minutes'
+$$;
+revoke all on function okb_private.job_claim_holds(timestamptz) from public, anon, authenticated;
+
+-- Ends each claim with no end that no longer holds, of the job p_job or of every job: its job was claimed again, moved,
+-- closed or failed, or its 10 minutes ran out. It ends when its 10 minutes did, or now if that is sooner, as job_failed
+-- in the audit log, with the reason. Returns how many it ended.
+create or replace function okb_private.end_lapsed_claims(p_job uuid default null) returns integer
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare n integer;
+begin
+ update okb_private.job_claim c set ended_at=least(clock_timestamp(), c.claimed_at+interval '10 minutes'), outcome='error',
+  error='The claim ran out after 10 minutes, unfinished'
+ from okb_private.job j
+ where j.job_id=c.job_id and c.ended_at is null and (p_job is null or c.job_id=p_job)
+  and not (j.state='claimed' and j.claimed_by=c.claimed_by and j.claimed_at=c.claimed_at and okb_private.job_claim_holds(j.claimed_at));
+ get diagnostics n=row_count;
+ return n;
+end $$;
+revoke all on function okb_private.end_lapsed_claims(uuid) from public, anon, authenticated;
+
+-- A job as its claimant sees it.
+create or replace function okb_private.job_json(p_job okb_private.job) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select jsonb_build_object('job_id', p_job.job_id, 'lane', p_job.lane, 'kind', p_job.kind,
+  'scope', (select s.code from okb.scope s where s.scope_id=p_job.scope_id), 'payload', p_job.payload,
+  'priority', p_job.priority, 'attempt', p_job.attempts, 'state', p_job.state, 'claimed_at', p_job.claimed_at,
+  'finished_at', p_job.finished_at, 'result', p_job.result, 'error', p_job.error)
+$$;
+revoke all on function okb_private.job_json(okb_private.job) from public, anon, authenticated;
+
+-- How many jobs wait, by lane and kind: those the person may claim as waiting, and those in the scopes they read that
+-- wait for someone else, or for a hosted function, as waiting_for_others. An administrator also gets the failed jobs in
+-- the scopes they read.
+create or replace function okb_private.jobs_waiting(p_actor okb.actor) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ with b as (select okb_private.embedding_buckets() as mine, array(select okb_storage.usable_buckets('read')) as readable),
+ open as (
+  select j.lane, j.kind, j.lane in ('device','session') and s.code=any(b.mine)
+    and (not j.admin_only or p_actor.authority_class='administrator') as claimable
+  from okb_private.job j join okb.scope s on s.scope_id=j.scope_id cross join b
+  where j.state in ('waiting','claimed') and j.attempts<5 and s.code=any(b.readable)),
+ counted as (select o.claimable, o.lane, o.kind, count(*) as n from open o group by 1, 2, 3)
+ select jsonb_build_object(
+  'waiting', coalesce((select jsonb_agg(jsonb_build_object('lane', c.lane, 'kind', c.kind, 'jobs', c.n) order by c.lane, c.kind)
+   from counted c where c.claimable), '[]'::jsonb),
+  'waiting_for_others', coalesce((select jsonb_agg(jsonb_build_object('lane', c.lane, 'kind', c.kind, 'jobs', c.n) order by c.lane, c.kind)
+   from counted c where not c.claimable), '[]'::jsonb))
+  ||case when p_actor.authority_class='administrator' then jsonb_build_object('failed', coalesce((select jsonb_agg(
+   okb_private.job_json(j) order by j.finished_at desc) from (select f.* from okb_private.job f
+   join okb.scope s on s.scope_id=f.scope_id cross join b where f.state='failed' and s.code=any(b.readable)
+   order by f.finished_at desc limit 50) j), '[]'::jsonb)) else '{}'::jsonb end
+$$;
+revoke all on function okb_private.jobs_waiting(okb.actor) from public, anon, authenticated;
+
+-- Claims one job of the lane p_lane, device or session, of the kinds p_kinds names, or of any kind when it is null, for
+-- 10 minutes: the highest priority first, then the oldest. A job is claimed only in a scope where the person may open
+-- files and add or change them, an admin_only job only by an administrator, and a job whose claim is over 10 minutes old
+-- may be claimed again. Each claim counts an attempt. job is null when none waits for the person.
+create or replace function okb.okb_claim_job(p_lane text, p_kinds text[] default null) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; b text[]; j okb_private.job;
+begin
+ a:=okb_private.current_actor();
+ if p_lane is null or p_lane not in ('device','session') then
+  raise exception 'A person claims a device or a session job: p_lane is device or session' using errcode='22023'; end if;
+ b:=okb_private.embedding_buckets();
+ with picked as materialized (
+  select w.job_id from okb_private.job w join okb.scope s on s.scope_id=w.scope_id
+  where w.lane=p_lane and (p_kinds is null or w.kind=any(p_kinds)) and s.code=any(b)
+   and (not w.admin_only or a.authority_class='administrator') and w.attempts<5
+   and (w.state='waiting' or (w.state='claimed' and not okb_private.job_claim_holds(w.claimed_at)))
+  order by w.priority, w.created_at limit 1 for update of w skip locked)
+ update okb_private.job u set state='claimed', attempts=u.attempts+1, claimed_by=a.actor_id, claimed_at=clock_timestamp()
+ from picked p where u.job_id=p.job_id
+ returning u.* into j;
+ if j.job_id is null then
+  return jsonb_build_object('job', null)||okb_private.jobs_waiting(a);
+ end if;
+ perform okb_private.end_lapsed_claims(j.job_id);
+ insert into okb_private.job_claim(job_id, claimed_by, claimed_at) values (j.job_id, a.actor_id, j.claimed_at);
+ return jsonb_build_object('job', okb_private.job_json(j), 'claim_minutes', 10);
+end $$;
+
+-- Ends a claimed job: with p_error null, done, keeping p_result; with p_error, the reason it failed. A job that failed
+-- stays claimed until its claim's 10 minutes are up, then waits for anyone, and fails for good on its fifth attempt.
+-- Refused, and logged, for a job another person claimed, one whose claim is over 10 minutes old, or one in a scope where
+-- the person may no longer open and change files. The job keeps who ran it, when they claimed it and when it ended.
+create or replace function okb.okb_finish_job(p_job uuid, p_result jsonb default null, p_error text default null) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; j okb_private.job; code text;
+begin
+ a:=okb_private.current_actor();
+ if p_job is null then raise exception 'Name the job, as its claim gave it' using errcode='22023'; end if;
+ if p_result is not null and jsonb_typeof(p_result)<>'object' then raise exception 'A job''s result is a JSON object' using errcode='22023'; end if;
+ if pg_column_size(p_result)>65536 then raise exception 'A job''s result is 64 KB at most' using errcode='22023'; end if;
+ select * into j from okb_private.job where job_id=p_job for update;
+ select s.code into code from okb.scope s where s.scope_id=j.scope_id;
+ if j.job_id is null or j.state<>'claimed' or j.claimed_by is distinct from a.actor_id or not okb_private.job_claim_holds(j.claimed_at) then
+  return okb_private.log_refusal('okb_finish_job',
+   'Refused: this job is not claimed by you, or its claim is over 10 minutes old. Claim it again', code, null, null);
+ end if;
+ if not (code=any(okb_private.embedding_buckets())) then
+  return okb_private.log_refusal('okb_finish_job', 'Refused: you may no longer run jobs in the scope this job is in', code, null, null);
+ end if;
+ if p_error is null then
+  update okb_private.job set state='done', result=coalesce(p_result, '{}'::jsonb), error=null, finished_at=clock_timestamp()
+  where job_id=p_job returning * into j;
+ else
+  update okb_private.job set result=p_result, error=left(p_error, 2000),
+   state=case when attempts>=5 then 'failed' else 'claimed' end, finished_at=case when attempts>=5 then clock_timestamp() end
+  where job_id=p_job returning * into j;
+ end if;
+ update okb_private.job_claim set ended_at=clock_timestamp(), outcome=case when p_error is null then 'done' else 'error' end,
+  error=left(p_error, 2000)
+ where claim_id=(select c.claim_id from okb_private.job_claim c where c.job_id=p_job and c.claimed_by=a.actor_id and c.ended_at is null
+  order by c.claimed_at desc limit 1);
+ return jsonb_build_object('job', okb_private.job_json(j));
+end $$;
+
+-- Hands a claimed job back unfinished, such as when a run stops at its time limit or the computer goes onto battery:
+-- the job waits again for anyone, and the attempt its claim counted is taken back, so a long job is never failed for
+-- running out of time. p_progress, a JSON object of 64 KB at most, keeps how far the run got. Accepted only from the
+-- claimant while the claim holds, before they finish it, and while they may still open and change files in its scope;
+-- refused, and logged, otherwise. The claim ends in the audit log as
+-- job_released.
+create or replace function okb.okb_release_job(p_job uuid, p_progress jsonb default null) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; j okb_private.job; code text; claim uuid;
+begin
+ a:=okb_private.current_actor();
+ if p_job is null then raise exception 'Name the job, as its claim gave it' using errcode='22023'; end if;
+ if p_progress is not null and jsonb_typeof(p_progress)<>'object' then raise exception 'A job''s progress is a JSON object' using errcode='22023'; end if;
+ if pg_column_size(p_progress)>65536 then raise exception 'A job''s progress is 64 KB at most' using errcode='22023'; end if;
+ select * into j from okb_private.job where job_id=p_job for update;
+ select s.code into code from okb.scope s where s.scope_id=j.scope_id;
+ select c.claim_id into claim from okb_private.job_claim c
+ where c.job_id=p_job and c.claimed_by=a.actor_id and c.claimed_at=j.claimed_at and c.ended_at is null;
+ if j.job_id is null or j.state<>'claimed' or j.claimed_by is distinct from a.actor_id or not okb_private.job_claim_holds(j.claimed_at)
+    or claim is null then
+  return okb_private.log_refusal('okb_release_job',
+   'Refused: this job is not claimed by you, its claim is over 10 minutes old, or you have already ended it', code, null, null);
+ end if;
+ if not (code=any(okb_private.embedding_buckets())) then
+  return okb_private.log_refusal('okb_release_job', 'Refused: you may no longer run jobs in the scope this job is in', code, null, null);
+ end if;
+ update okb_private.job set state='waiting', attempts=greatest(attempts-1, 0), claimed_by=null, claimed_at=null,
+  result=coalesce(p_progress, result)
+ where job_id=p_job returning * into j;
+ update okb_private.job_claim set ended_at=clock_timestamp(), outcome='released', error=null where claim_id=claim;
+ return jsonb_build_object('job', okb_private.job_json(j));
+end $$;
+
+-- How many jobs wait that the person may claim, by lane and kind, and how many wait for others.
+create or replace function okb.okb_waiting_jobs() returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+begin
+ return okb_private.jobs_waiting(okb_private.read_actor());
+end $$;
+revoke all on function okb.okb_claim_job(text,text[]), okb.okb_finish_job(uuid,jsonb,text),
+ okb.okb_release_job(uuid,jsonb), okb.okb_waiting_jobs() from public, anon;
+grant execute on function okb.okb_claim_job(text,text[]), okb.okb_finish_job(uuid,jsonb,text),
+ okb.okb_release_job(uuid,jsonb), okb.okb_waiting_jobs() to authenticated;
+
+-- Each claim of a job and its end, for the audit log: job_claimed, and job_done, job_released or job_failed, with the
+-- person who claimed it as the actor.
+create or replace function okb_private.job_events(p_from timestamptz, p_to timestamptz)
+returns table(at timestamptz, k text, event text, scope_id uuid, actor_id uuid, subject text, details jsonb)
+language sql stable security definer set search_path=pg_catalog as $$
+ select c.claimed_at, 'j:'||c.claim_id::text, 'job_claimed', j.scope_id, c.claimed_by, j.kind||' job',
+  jsonb_build_object('job_id', j.job_id, 'lane', j.lane, 'kind', j.kind, 'claim_id', c.claim_id)
+ from okb_private.job_claim c join okb_private.job j on j.job_id=c.job_id where c.claimed_at>=p_from and c.claimed_at<p_to
+ union all
+ select c.ended_at, 'k:'||c.claim_id::text, case c.outcome when 'done' then 'job_done' when 'released' then 'job_released' else 'job_failed' end, j.scope_id, c.claimed_by,
+  j.kind||' job', jsonb_build_object('job_id', j.job_id, 'lane', j.lane, 'kind', j.kind, 'claim_id', c.claim_id, 'error', c.error)
+ from okb_private.job_claim c join okb_private.job j on j.job_id=c.job_id where c.ended_at>=p_from and c.ended_at<p_to
+$$;
+revoke all on function okb_private.job_events(timestamptz,timestamptz) from public, anon, authenticated;
+grant execute on function okb_private.job_events(timestamptz,timestamptz) to okb_reader;
+
+-- Closes each embed job that no computer holds once nothing of its file waits for a vector: file search's worker made
+-- them, or the file was replaced. Returns how many it closed.
+create or replace function okb_private.close_embed_jobs() returns integer
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare n integer;
+begin
+ if to_regclass('file_search.chunk_sentence') is null then return 0; end if;
+ update okb_private.job j set state='done', finished_at=clock_timestamp(),
+  result=jsonb_build_object('closed_by', 'okb', 'reason', 'Nothing of the file waits for a vector')
+ where j.kind='embed' and (j.state='waiting' or (j.state='claimed' and not okb_private.job_claim_holds(j.claimed_at)))
+  and not exists (select 1 from file_search.chunk c join file_search.file_version v on v.version_id=c.version_id
+   where c.object_id=(j.payload->>'file')::uuid and c.state='waiting' and c.attempts<5 and v.state not in ('retired','purged'))
+  and not exists (select 1 from file_search.chunk_sentence w join file_search.chunk c on c.chunk_id=w.chunk_id
+   join file_search.file_version v on v.version_id=c.version_id
+   where w.object_id=(j.payload->>'file')::uuid and w.state='waiting' and w.attempts<5 and c.state in ('waiting','embedded')
+    and v.state not in ('retired','purged'));
+ get diagnostics n=row_count;
+ return n;
+end $$;
+revoke all on function okb_private.close_embed_jobs() from public, anon, authenticated;
+
+-- Closes each connections job no session holds once connections are on, since OKB then reads the file itself, or
+-- once no part of its file waits to be read. Returns how many it closed.
+create or replace function okb_private.close_connections_jobs() returns integer
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare n integer; reader_on boolean;
+begin
+ if to_regclass('file_search.chunk_extraction') is null or to_regclass('file_search.chunk_extraction_attempt') is null then return 0; end if;
+ reader_on:=okb_private.graph_reader_on();
+ update okb_private.job j set state='done', finished_at=clock_timestamp(),
+  result=jsonb_build_object('closed_by', 'okb', 'reason', case when reader_on then 'Connections are on, so OKB reads the file itself'
+   else 'No part of the file waits to be read' end)
+ where j.kind='connections' and j.lane='session'
+  and (j.state='waiting' or (j.state='claimed' and not okb_private.job_claim_holds(j.claimed_at)))
+  and (reader_on or not exists (select 1 from file_search.file_version v join file_search.chunk c on c.version_id=v.version_id
+   where v.object_id=(j.payload->>'file')::uuid and v.state='extracted'
+    and not exists (select 1 from file_search.chunk_extraction x where x.chunk_id=c.chunk_id)
+    and not exists (select 1 from file_search.chunk_extraction_attempt t where t.chunk_id=c.chunk_id and t.state='failed')));
+ get diagnostics n=row_count;
+ return n;
+end $$;
+revoke all on function okb_private.close_connections_jobs() from public, anon, authenticated;
+
+-- Called every minute by the schedule schedule.sql sets up. Moves each device job past its fallback_after to the hosted
+-- lane, fails each job whose fifth claim ran out, closes the embed and connections jobs with nothing left to do, ends
+-- each claim that ran out, and calls the hosted function of each kind job_settings switches on while one of its jobs
+-- waits in the hosted lane. Returns how many functions it called.
+create or replace function okb_private.jobs_dispatch() returns integer
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare address text; secret text; k record; called integer:=0;
+begin
+ update okb_private.job set lane='hosted', state='waiting'
+ where lane='device' and fallback_after is not null and created_at+fallback_after<clock_timestamp() and attempts<5
+  and (state='waiting' or (state='claimed' and not okb_private.job_claim_holds(claimed_at)));
+ update okb_private.job set state='failed', finished_at=clock_timestamp(), error=coalesce(error, 'No answer after five attempts')
+ where state='claimed' and attempts>=5 and not okb_private.job_claim_holds(claimed_at);
+ perform okb_private.close_embed_jobs();
+ perform okb_private.close_connections_jobs();
+ perform okb_private.end_lapsed_claims();
+ for k in select s.kind, s.hosted_function from okb_private.job_settings s
+  where s.hosted_on and s.hosted_function is not null
+   and exists (select 1 from okb_private.job j where j.lane='hosted' and j.kind=s.kind and j.state='waiting')
+  order by s.kind loop
+  if address is null then
+   select decrypted_secret into address from vault.decrypted_secrets where name='file_search_project_url';
+   select decrypted_secret into secret from vault.decrypted_secrets where name='okb_jobs_secret';
+   if address is null or secret is null then
+    raise exception 'The project address or the jobs secret is missing from Vault: run schedule.sql' using errcode='55000';
+   end if;
+  end if;
+  perform net.http_post(url:=address||'/functions/v1/'||k.hosted_function, body:=jsonb_build_object('kind', k.kind),
+   headers:=jsonb_build_object('Content-Type','application/json','Authorization','Bearer '||secret), timeout_milliseconds:=150000);
+  called:=called+1;
+ end loop;
+ return called;
+end $$;
+revoke all on function okb_private.jobs_dispatch() from public, anon, authenticated;
+
+-- A file whose text file search has taken gets an embed job, for the computer of a person who may change files in its
+-- scope, falling back to file search's worker after worker_wait, once file search makes vectors on the device. While
+-- connections are off, a file in a scope they read gets a connections job for a session too. A job that cannot be added
+-- never stops file search: the file's parts wait as before, and a warning names the reason.
+create or replace function okb_private.file_text_jobs() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+ if new.object_id is null or not exists (select 1 from okb.scope s where s.code=new.bucket_id) then return new; end if;
+ begin
+  if to_regprocedure('file_search.worker_wait()') is not null then
+   perform okb_private.enqueue_job('device', 'embed', new.bucket_id,
+    jsonb_build_object('file', new.object_id, 'name', new.name, 'version', new.version_id), 5, 'embed:'||new.object_id, false,
+    file_search.worker_wait());
+  end if;
+  if not okb_private.graph_reader_on() and new.bucket_id=any(okb_private.graph_reader_buckets()) then
+   perform okb_private.enqueue_job('session', 'connections', new.bucket_id,
+    jsonb_build_object('file', new.object_id, 'name', new.name, 'version', new.version_id), 5, 'connections:'||new.object_id);
+  end if;
+ exception when others then
+  raise warning 'OKB added no job for the file %: %', new.name, sqlerrm;
+ end;
+ return new;
+end $$;
+revoke all on function okb_private.file_text_jobs() from public, anon, authenticated;
+do $$
+begin
+ if to_regclass('file_search.file_version') is not null then
+  create or replace trigger file_text_jobs after update of state on file_search.file_version
+   for each row when (new.state='extracted' and old.state is distinct from 'extracted') execute function okb_private.file_text_jobs();
+ end if;
+end $$;
+
+-- The audit log gives each claim of a job and its end, to administrators and to the person who claimed it.
+grant create on schema okb to okb_reader;
+set role okb_reader;
+-- What happened from p_from until p_to, newest first, as far as the caller may read. Each item
+-- names its time, event, scope, actor and subject, with the ids that lead to the full entry. A
+-- private scope's handing on is scope_handed_on, and an administrator sees no description of a
+-- deleted private scope, nor its grants, unless they deleted it. A refused change is change_refused,
+-- for the refused actor, an administrator, and a private scope's owner, with the scope only for a
+-- reader who can see it. A change to an access template is access_template_changed. A scope's making
+-- is scope_created, with the reason it was added. A change of the second factor is second_factor_set,
+-- for administrators. Each batch graph-reader sent and closed is graph_batch_sent and graph_batch_saved, for
+-- administrators. Each add, change, removal and opening of a shared login is login_added, login_changed,
+-- login_removed and login_opened, without its password, for administrators and each person who opens the
+-- login's scope's logins. Each approval sent to Slack is approval_requested, approval_approved or approval_rejected, and
+-- approval_used, for administrators, the person who asked for it and its approver. Each claim of a job and its end is
+-- job_claimed, and job_done, job_released or job_failed, for administrators and for the person who claimed it.
+create or replace function okb.okb_get_audit(p_from timestamptz, p_to timestamptz, p_cursor text default null, p_limit integer default 100)
+returns jsonb language plpgsql stable security definer set search_path=pg_catalog as $$
+declare a okb.actor; c_at bigint; c_key text; result jsonb;
+begin
+ a:=okb_private.read_actor();
+ if p_limit is null or p_limit not between 1 and 100 then raise exception 'Limit must be 1 through 100' using errcode='22023'; end if;
+ if p_from is null or p_to is null or p_from>=p_to then raise exception 'A period needs a start before its end' using errcode='22023'; end if;
+ if p_cursor is not null then
+  if p_cursor !~ '^[0-9]+/[a-z]:[0-9a-f-]+$' then raise exception 'Invalid audit cursor' using errcode='22023'; end if;
+  c_at:=split_part(p_cursor,'/',1)::bigint; c_key:=split_part(p_cursor,'/',2);
+ end if;
+ with readable as materialized (select okb_private.readable_records() record_id),
+ events as (
+  (select * from (
+  select v.recorded_at at,'v:'||v.version_id::text k,'record_saved' event,r.scope_id,v.executor_actor_id actor_id,v.title subject,v.change_reason reason,
+   jsonb_build_object('record_id',v.record_id,'kind',r.kind,'version_id',v.version_id,'version_number',v.version_number,
+    'authorisation_id',v.authorisation_id,'accountable_human_id',v.accountable_human_id,'accountable_human_name',okb_private.actor_name(v.accountable_human_id)) details
+  from okb_private.audit_versions(p_from,p_to) v cross join lateral (select v.kind,v.scope_id) r) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select d.deleted_at,'d:'||d.deletion_id::text,'record_deleted',d.scope_id,d.executor_actor_id,d.kind,d.reason,
+   jsonb_build_object('record_id',d.record_id,'kind',d.kind,'deletion_id',d.deletion_id,'authorisation_id',d.authorisation_id,
+    'accountable_human_id',d.accountable_human_id,'accountable_human_name',okb_private.actor_name(d.accountable_human_id),
+    'approved_by_actor_id',z.issued_by_actor_id,'approved_by_name',okb_private.actor_name(z.issued_by_actor_id),'content_sha256',d.content_sha256)
+  from okb_private.audit_deletions(p_from,p_to) d left join okb.authorisation z on z.authorisation_id=d.authorisation_id) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select m.moved_at,'m:'||m.move_id::text,'record_moved',m.to_scope_id,m.executor_actor_id,
+   coalesce(case when m.record_id in (select x.record_id from readable x) then
+    (select v.title from okb.record_version v where v.record_id=m.record_id order by v.change_no desc limit 1) end,m.kind),m.reason,
+   jsonb_build_object('record_id',m.record_id,'kind',m.kind,'move_id',m.move_id,'request_id',m.request_id,
+    'from_scope_id',m.from_scope_id,'from_scope_name',okb_private.scope_name(m.from_scope_id),
+    'to_scope_id',m.to_scope_id,'to_scope_name',okb_private.scope_name(m.to_scope_id))
+   ||case when a.authority_class='administrator' then jsonb_build_object('losing_access',m.losing_access,'gaining_access',m.gaining_access) else '{}'::jsonb end
+  from okb_private.audit_moves(p_from,p_to) m) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select c.at,'c:'||lpad(c.event_id::text,19,'0'),case c.field when 'owner_actor_id' then 'scope_handed_on'
+    when 'is_private' then case when c.new_value='true' then 'sessions_made_private' else 'sessions_made_ordinary' end else 'scope_renamed' end,c.scope_id,c.changed_by_actor_id,
+   case c.field when 'owner_actor_id' then okb_private.actor_name(c.new_value::uuid) when 'is_private' then okb_private.scope_name(c.scope_id) else c.new_value end,c.reason,
+   jsonb_build_object('field',c.field,'old_value',c.old_value,'new_value',c.new_value)
+   ||case when c.field='owner_actor_id' then jsonb_build_object('old_owner_name',okb_private.actor_name(c.old_value::uuid),
+    'new_owner_name',okb_private.actor_name(c.new_value::uuid)) else '{}'::jsonb end
+  from okb.scope_change c where c.at>=p_from and c.at<p_to) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select s.created_at,'o:'||s.scope_id::text,'scope_created',s.scope_id,s.created_by,s.display_name,coalesce(s.created_reason,'Made at setup'),
+   jsonb_build_object('code',s.code,'description',s.description,'is_private',s.is_private,'owner_name',okb_private.actor_name(s.owner_actor_id))
+  from okb.scope s where s.created_at>=p_from and s.created_at<p_to) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select x.at,'x:'||lpad(x.event_id::text,19,'0'),'scope_deleted',null::uuid,x.deleted_by_actor_id,x.display_name,x.reason,
+   jsonb_build_object('deleted_scope_id',x.scope_id,'code',x.code,'is_private',x.is_private,
+    'description',case when x.is_private and x.deleted_by_actor_id<>a.actor_id then null else x.description end,
+    'grants_removed',case when x.is_private and x.deleted_by_actor_id<>a.actor_id then null else x.grants_removed end)
+  from okb.scope_deletion x where x.at>=p_from and x.at<p_to) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select z.issued_at,'g:'||z.authorisation_id::text,case when z.mode='explicit_approval' then 'approval_given' else 'grant_issued' end,z.scope_id,z.issued_by_actor_id,
+   okb_private.actor_name(z.executor_actor_id),z.reason,
+   jsonb_build_object('authorisation_id',z.authorisation_id,'executor_actor_id',z.executor_actor_id,'allowed_actions',z.allowed_actions,
+    'record_kinds',z.record_kinds,'record_id',z.record_id,'own_records',z.own_records,'expires_at',z.expires_at)
+  from okb.authorisation z where z.issued_at>=p_from and z.issued_at<p_to) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select z.revoked_at,'r:'||z.authorisation_id::text,'grant_revoked',z.scope_id,z.revoked_by_actor_id,
+   okb_private.actor_name(z.executor_actor_id),z.revocation_reason,
+   jsonb_build_object('authorisation_id',z.authorisation_id,'executor_actor_id',z.executor_actor_id,'allowed_actions',z.allowed_actions,'record_kinds',z.record_kinds)
+  from okb.authorisation z where z.revoked_at>=p_from and z.revoked_at<p_to) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select c.changed_at,'a:'||c.change_id::text,case when c.old_value is null then 'actor_created' else 'actor_changed' end,null::uuid,c.changed_by_actor_id,
+   okb_private.actor_name(c.actor_id),null::text,
+   jsonb_build_object('changed_actor_id',c.actor_id)||case when c.old_value is null then '{}'::jsonb
+    else jsonb_build_object('field',c.field,'old_value',c.old_value,'new_value',c.new_value) end
+  from okb.actor_change c where c.changed_at>=p_from and c.changed_at<p_to and (c.old_value is not null or c.field='actor_id')) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select f.at,'f:'||lpad(f.event_id::text,19,'0'),'file_'||f.event,f.scope_id,f.actor_id,f.name,null::text,
+   jsonb_build_object('object_id',f.object_id,'previous_name',f.previous_name,'attributed_by',f.attributed_by,'login',f.login)
+  from okb.file_event f where f.at>=p_from and f.at<p_to) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select s.at,'s:'||lpad(s.event_id::text,19,'0'),s.event,null::uuid,s.actor_id,okb_private.actor_name(s.actor_id),null::text,
+   jsonb_build_object('session_id',s.session_id,'auth_user_id',s.auth_user_id,'user_agent',s.user_agent,'ip',s.ip)
+  from okb.sign_in_event s where s.at>=p_from and s.at<p_to) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select n.at,'n:'||lpad(n.event_id::text,19,'0'),'change_refused',
+   case when a.authority_class='administrator' or okb_private.can_see_scope(n.scope_id) or okb_private.scope_owner(n.scope_id)=a.actor_id then n.scope_id end,
+   n.actor_id,n.problem,null::text,
+   jsonb_build_object('function',n.function_name,'kind',n.kind,'record_id',n.record_id,'problem',n.problem,'auth_user_id',n.auth_user_id)
+  from okb.refusal_event n where n.at>=p_from and n.at<p_to) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select t.at,'t:'||lpad(t.event_id::text,19,'0'),'access_template_changed',null::uuid,t.changed_by_actor_id,t.code,t.reason,
+   jsonb_build_object('code',t.code,'old_grants',t.old_value->'grants','new_grants',t.new_value->'grants',
+    'old_description',t.old_value->>'description','new_description',t.new_value->>'description',
+    'old_authority_class',t.old_value->>'authority_class','new_authority_class',t.new_value->>'authority_class')
+  from okb.access_template_change t where t.at>=p_from and t.at<p_to) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select q2.at,'h:'||lpad(q2.event_id::text,19,'0'),'second_factor_set',null::uuid,q2.changed_by_actor_id,q2.new_value,q2.reason,
+   jsonb_build_object('old_value',q2.old_value,'new_value',q2.new_value)
+  from okb.sign_in_setting_change q2 where q2.at>=p_from and q2.at<p_to and a.authority_class='administrator') b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select g.at,g.k,g.event,null::uuid,g.actor_id,g.subject,null::text,g.details
+  from okb_private.graph_batch_events(p_from,p_to) g where a.authority_class='administrator') b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select sl.at,'i:'||lpad(sl.event_id::text,19,'0'),sl.event,sl.scope_id,sl.actor_id,sl.service,null::text,
+   jsonb_build_object('login_id',sl.login_id,'service',sl.service,'username',sl.username,'fields',to_jsonb(sl.fields))
+  from okb_private.shared_login_event sl where sl.at>=p_from and sl.at<p_to
+   and (a.authority_class='administrator' or okb_private.opens_logins(sl.scope_id))) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select e.at,e.k,e.event,ap.scope_id,e.actor_id,
+   coalesce(case when ap.record_id in (select x.record_id from readable x) then
+    (select v.title from okb.record_version v where v.record_id=ap.record_id order by v.change_no desc limit 1) end,ap.call->>'action'),
+   case when ap.record_id in (select x.record_id from readable x) or a.actor_id in (ap.requester_id,ap.approver_id) then ap.reason end,
+   jsonb_build_object('approval_id',ap.approval_id,'record_id',ap.record_id,'requester_id',ap.requester_id,'requester_name',okb_private.actor_name(ap.requester_id),
+    'approver_id',ap.approver_id,'approver_name',okb_private.actor_name(ap.approver_id),'connector',ap.call->>'connector','account',ap.call->>'account',
+    'action',ap.call->>'action','workspace',ap.workspace,'expires_at',ap.expires_at)
+  from okb_private.pending_approval ap cross join lateral (values
+   (ap.requested_at,'q:'||ap.approval_id::text,'approval_requested',ap.requester_id),
+   (ap.decided_at,'y:'||ap.approval_id::text,'approval_'||ap.state,ap.approver_id),
+   (ap.used_at,'u:'||ap.approval_id::text,'approval_used',ap.requester_id)) e(at,k,event,actor_id)
+  where e.at is not null and e.at>=p_from and e.at<p_to
+   and (a.authority_class='administrator' or a.actor_id in (ap.requester_id,ap.approver_id))) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)
+  union all
+  (select * from (
+  select je.at,je.k,je.event,je.scope_id,je.actor_id,je.subject,null::text,je.details
+  from okb_private.job_events(p_from,p_to) je where a.authority_class='administrator' or je.actor_id=a.actor_id) b(at,k,event,scope_id,actor_id,subject,reason,details)
+  where p_cursor is null or ((extract(epoch from b.at)*1000000)::bigint,b.k)<(c_at,c_key) order by b.at desc,b.k desc limit p_limit)),
+ keyed as (select e.*,(extract(epoch from e.at)*1000000)::bigint micros from events e),
+ page as (select * from keyed where p_cursor is null or (micros,k)<(c_at,c_key) order by micros desc,k desc limit p_limit)
+ select jsonb_build_object(
+  'items',coalesce(jsonb_agg(jsonb_build_object('at',p.at,'event',p.event,'scope_id',p.scope_id,'scope_name',okb_private.scope_name(p.scope_id),
+    'actor_id',p.actor_id,'actor_name',okb_private.actor_name(p.actor_id),'subject',p.subject,'reason',p.reason)||p.details order by p.micros desc,p.k desc),'[]'::jsonb),
+  'next_cursor',case when count(*)=p_limit then (array_agg(p.micros::text||'/'||p.k order by p.micros,p.k))[1] end) into result
+ from page p;
+ return result;
+end $$;
+reset role;
+revoke create on schema okb from okb_reader;
+revoke all on function okb.okb_get_audit(timestamptz,timestamptz,text,integer) from public, anon;
+grant execute on function okb.okb_get_audit(timestamptz,timestamptz,text,integer) to authenticated;
+
+-- ===================================================================
+-- 8ao. Sources and their matches. Upgrade 0029-sources.
+-- ===================================================================
+
+-- The records two sources hold for the same thing. Each row says that one source's record, its key in one object, is
+-- the entity entity_id, with the confidence and the reason it was joined, who saved it and, for a person's join or
+-- split, who confirmed it. A row is never changed but to end it: a correction ends the row and adds a new one, so the
+-- earlier one is kept. A row with no reason, or a reason with no rule, is refused.
+create table if not exists okb_private.same_as (
+ same_as_id uuid primary key default gen_random_uuid(),
+ scope_id uuid not null references okb.scope(scope_id) on delete cascade,
+ source text not null check (source ~ '^[a-z][a-z0-9_]{0,62}$'),
+ object text not null check (length(object) between 1 and 200),
+ key text not null check (length(key) between 1 and 500),
+ entity_id uuid not null,
+ label text check (length(label)<=500),
+ match_values text[] not null default '{}' check (cardinality(match_values)<=20),
+ confidence numeric(4,3) not null check (confidence between 0 and 1),
+ reason jsonb not null check (jsonb_typeof(reason)='object' and jsonb_typeof(reason->'rule')='string' and octet_length(reason::text)<=4000),
+ saved_by uuid not null references okb.actor(actor_id),
+ confirmed_by uuid references okb.actor(actor_id),
+ saved_at timestamptz not null default clock_timestamp(),
+ ended_at timestamptz,
+ ended_by uuid references okb.actor(actor_id)
+);
+create unique index if not exists same_as_live on okb_private.same_as(source, object, key) where ended_at is null;
+create index if not exists same_as_entity on okb_private.same_as(entity_id) where ended_at is null;
+create index if not exists same_as_values on okb_private.same_as using gin(match_values) where ended_at is null;
+create index if not exists same_as_label on okb_private.same_as(lower(label)) where ended_at is null;
+revoke all on okb_private.same_as from public, anon, authenticated;
+
+-- The pairs a person split with "Not the same", or rejected in review: no match job, match_judge or rerun joins them
+-- again. Only a person's "Same as…" lifts a ban. Each pair is kept with a before b, as text sorts them.
+create table if not exists okb_private.not_same (
+ not_same_id uuid primary key default gen_random_uuid(),
+ a_source text not null, a_object text not null, a_key text not null,
+ b_source text not null, b_object text not null, b_key text not null,
+ split_by uuid not null references okb.actor(actor_id),
+ split_at timestamptz not null default clock_timestamp(),
+ reason text not null check (length(btrim(reason)) between 1 and 2000),
+ lifted_by uuid references okb.actor(actor_id),
+ lifted_at timestamptz,
+ check ((a_source, a_object, a_key) < (b_source, b_object, b_key))
+);
+create unique index if not exists not_same_live on okb_private.not_same(a_source, a_object, a_key, b_source, b_object, b_key) where lifted_at is null;
+revoke all on okb_private.not_same from public, anon, authenticated;
+
+-- Each source whose hosted pulls an administrator switched on, and where each object's hosted pull got to. A source
+-- with no row, or hosted false, has no hosted pull. record_id is the source record the administrator switched on, and
+-- api each object's api as that record held it then: source-pull calls those addresses alone, so a later change to the
+-- record, or another record of the same name, sends the key nowhere new until an administrator switches it on again.
+create table if not exists okb_private.source_hosted (
+ source text primary key check (source ~ '^[a-z][a-z0-9_]{0,62}$'),
+ hosted boolean not null default false,
+ record_id uuid,
+ scope text,
+ api jsonb not null default '{}'::jsonb check (jsonb_typeof(api)='object'),
+ cursors jsonb not null default '{}'::jsonb check (jsonb_typeof(cursors)='object'),
+ changed_by uuid not null references okb.actor(actor_id),
+ changed_at timestamptz not null default clock_timestamp()
+);
+revoke all on okb_private.source_hosted from public, anon, authenticated;
+
+-- A pull runs in a session, or in the hosted function source-pull once a source's hosted pulls are on.
+insert into okb_private.job_settings(kind, hosted_on, hosted_function) values ('pull', false, 'source-pull')
+ on conflict (kind) do nothing;
+
+-- A record's links to the entities it is about: its payload's properties.source_keys, such as ["mail/contacts/c-17"].
+-- Every kind of record may carry properties, an object of any keys, which connected systems use: a source's detail,
+-- the entities a record is about, and what Data mapper learned.
+grant create on schema okb_private to okb_writer;
+set role okb_writer;
+CREATE OR REPLACE FUNCTION okb_private.validate_shape(p jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'pg_catalog'
+ SET "TimeZone" TO 'UTC'
+ SET "DateStyle" TO 'ISO,YMD'
+AS $function$
+declare b jsonb; x jsonb; k text; g jsonb; dt date;
+begin
+ perform okb_private.require_object(p,array['request_id','record_id','scope_id','kind','expected_previous_version_id','title','payload','links','reason']);
+ if octet_length(p::text)>262144 then raise exception 'Save request exceeds 256 KiB' using errcode='22023'; end if;
+ foreach k in array array['request_id','record_id','scope_id'] loop
+  perform okb_private.require_text(p,k,false,36,true); perform (p->>k)::uuid;
+ end loop;
+ perform okb_private.require_text(p,'expected_previous_version_id',true,36,true);
+ if p->>'expected_previous_version_id' is not null then perform (p->>'expected_previous_version_id')::uuid; end if;
+ perform okb_private.require_text(p,'title',false,500,true);
+ perform okb_private.require_text(p,'reason',false,4000,true);
+ perform okb_private.require_text(p,'kind',false,20,true);
+ perform okb_private.require_array(p,'links',200);
+ for x in select value from jsonb_array_elements(p->'links') loop
+  perform okb_private.require_object(x,array['target_version_id','relation'],array['locator','note']);
+  perform okb_private.require_text(x,'target_version_id',false,36,true); perform (x->>'target_version_id')::uuid;
+  if coalesce(x->>'relation','') not in ('supports','describes','parent','depends_on') then raise exception 'Invalid link relation' using errcode='22023'; end if;
+  if x ? 'locator' then perform okb_private.require_text(x,'locator',true,2000); end if;
+  if x ? 'note' then perform okb_private.require_text(x,'note',true,4000); end if;
+ end loop;
+ b:=p->'payload';
+ case p->>'kind'
+ when 'activity' then
+  perform okb_private.require_object(b,array['activity_kind','description','completion_requirements','state','baseline_start_at','baseline_finish_at','forecast_start_at','forecast_finish_at','blockers','external_references','completion_note'],array['owner_actor_id','owner_label','index','task_type','assignee_actor_id','properties']);
+  if coalesce(b->>'activity_kind','') not in ('plan','task') then raise exception 'Invalid activity kind or state' using errcode='22023'; end if;
+  if b ? 'assignee_actor_id' and b->'assignee_actor_id'<>'null'::jsonb then
+   if b->>'activity_kind'<>'task' then raise exception 'Only a task has an assignee' using errcode='22023'; end if;
+   perform okb_private.require_text(b,'assignee_actor_id',false,36,true); perform (b->>'assignee_actor_id')::uuid;
+  end if;
+  if b ? 'owner_actor_id' and b->'owner_actor_id'<>'null'::jsonb then
+   perform okb_private.require_text(b,'owner_actor_id',false,36,true); perform (b->>'owner_actor_id')::uuid;
+  end if;
+  if b ? 'index' then
+   perform okb_private.require_text(b,'index',false,20,true);
+   if (b->>'index') ~ '[[:cntrl:]]' then raise exception 'An activity index is one line' using errcode='22023'; end if;
+  end if;
+  if b ? 'task_type' then
+   if b->>'activity_kind'<>'task' then raise exception 'Only a task has a task type' using errcode='22023'; end if;
+   if coalesce(b->>'task_type','') not in ('work','deliverable','blocker') then raise exception 'Task types are work, deliverable and blocker' using errcode='22023'; end if;
+  end if;
+  if coalesce(b->>'state','') not in ('pending','in_progress','paused','completed','cancelled') then
+   raise exception 'Activity states are pending, in_progress, paused, completed and cancelled' using errcode='22023';
+  end if;
+  foreach k in array array['description','completion_requirements','completion_note'] loop perform okb_private.require_text(b,k); end loop;
+  if b ? 'owner_label' then perform okb_private.require_text(b,'owner_label',true,200); end if;
+  foreach k in array array['baseline_start_at','baseline_finish_at','forecast_start_at','forecast_finish_at'] loop perform okb_private.iso_time(b,k); end loop;
+  if okb_private.iso_time(b,'baseline_start_at')>okb_private.iso_time(b,'baseline_finish_at') or
+     okb_private.iso_time(b,'forecast_start_at')>okb_private.iso_time(b,'forecast_finish_at') then
+   raise exception 'Start must not follow finish' using errcode='22023';
+  end if;
+  perform okb_private.require_array(b,'blockers',20);
+  for x in select value from jsonb_array_elements(b->'blockers') loop
+   perform okb_private.require_object(x,array['blocker_id','description']);
+   perform okb_private.require_text(x,'blocker_id',false,36,true); perform (x->>'blocker_id')::uuid;
+   perform okb_private.require_text(x,'description',false,4000,true);
+  end loop;
+  if exists(select 1 from jsonb_array_elements(b->'blockers') v group by v->>'blocker_id' having count(*)>1) then raise exception 'Duplicate blocker ID' using errcode='22023'; end if;
+  perform okb_private.require_array(b,'external_references',10);
+  for x in select value from jsonb_array_elements(b->'external_references') loop
+   perform okb_private.require_object(x,array['label','reference']);
+   perform okb_private.require_text(x,'label',false,200,true);
+   perform okb_private.require_text(x,'reference',false,2000,true);
+   perform okb_private.validate_reference('external_references.reference',x->>'reference');
+  end loop;
+ when 'decision' then
+  perform okb_private.require_object(b,array['question','alternatives','decision','rationale','decided_on'],array['properties']);
+  foreach k in array array['question','decision','rationale'] loop perform okb_private.require_text(b,k); end loop;
+  perform okb_private.require_array(b,'alternatives',10);
+  for x in select value from jsonb_array_elements(b->'alternatives') loop
+   if jsonb_typeof(x)<>'string' or length(x#>>'{}')>1000 then raise exception 'Invalid alternative' using errcode='22023'; end if;
+  end loop;
+  if b->'decided_on'<>'null'::jsonb then
+   perform okb_private.require_text(b,'decided_on',false,10,true);
+   if (b->>'decided_on') !~ '^\d{4}-\d{2}-\d{2}$' then raise exception 'Invalid decision date' using errcode='22023'; end if;
+   dt:=(b->>'decided_on')::date;
+  end if;
+  if b->>'decision'='' and b->'decided_on'<>'null'::jsonb then raise exception 'Undecided question cannot have decision date' using errcode='22023'; end if;
+ when 'evidence' then
+  perform okb_private.require_object(b,array['summary','source_reference','source_date','standing','limitations'],array['file_sha256','properties']);
+  foreach k in array array['summary','limitations'] loop perform okb_private.require_text(b,k); end loop;
+  perform okb_private.require_text(b,'source_reference',true,2000);
+  perform okb_private.validate_reference('source_reference',b->>'source_reference');
+  if b->'source_date'<>'null'::jsonb then
+   perform okb_private.require_text(b,'source_date',false,10,true);
+   if (b->>'source_date') !~ '^\d{4}-\d{2}-\d{2}$' then raise exception 'Invalid source date' using errcode='22023'; end if;
+   dt:=(b->>'source_date')::date;
+  end if;
+  if coalesce(b->>'standing','') not in ('stated','observed','unverified') then raise exception 'Invalid evidence standing' using errcode='22023'; end if;
+  if b ? 'file_sha256' and (jsonb_typeof(b->'file_sha256') is distinct from 'string' or (b->>'file_sha256') !~ '^[0-9a-f]{64}$') then raise exception 'Invalid file checksum' using errcode='22023'; end if;
+ when 'model' then
+  perform okb_private.require_object(b,array['model_kind','source_version','source_status','description','graph'],array['properties']);
+  if coalesce(b->>'model_kind','') not in ('observed_current','proposed_target') then raise exception 'Invalid model kind' using errcode='22023'; end if;
+  foreach k in array array['source_version','source_status','description'] loop perform okb_private.require_text(b,k); end loop;
+  g:=b->'graph';
+  perform okb_private.require_object(g,array['format_version','nodes','edges']);
+  if g->'format_version' is distinct from '1'::jsonb then raise exception 'Unsupported graph format' using errcode='22023'; end if;
+  perform okb_private.require_array(g,'nodes',1000); perform okb_private.require_array(g,'edges',5000);
+  for x in select value from jsonb_array_elements(g->'nodes') loop
+   perform okb_private.require_object(x,array['id','type','label','attributes']);
+   perform okb_private.require_text(x,'id',false,100,true); perform okb_private.require_text(x,'type',false,100,true);
+   perform okb_private.require_text(x,'label',false,500);
+   if jsonb_typeof(x->'attributes') is distinct from 'object' then raise exception 'Node attributes must be an object' using errcode='22023'; end if;
+  end loop;
+  if exists(select 1 from jsonb_array_elements(g->'nodes') n group by n->>'id' having count(*)>1) then raise exception 'Duplicate graph node ID' using errcode='22023'; end if;
+  for x in select value from jsonb_array_elements(g->'edges') loop
+   perform okb_private.require_object(x,array['id','source','target','type','attributes']);
+   foreach k in array array['id','source','target','type'] loop perform okb_private.require_text(x,k,false,100,true); end loop;
+   if jsonb_typeof(x->'attributes') is distinct from 'object' then raise exception 'Edge attributes must be an object' using errcode='22023'; end if;
+   if not exists(select 1 from jsonb_array_elements(g->'nodes') n where n->>'id'=x->>'source') or
+      not exists(select 1 from jsonb_array_elements(g->'nodes') n where n->>'id'=x->>'target') then raise exception 'Missing graph endpoint' using errcode='22023'; end if;
+  end loop;
+  if exists(select 1 from jsonb_array_elements(g->'edges') e group by e->>'id' having count(*)>1) then raise exception 'Duplicate graph edge ID' using errcode='22023'; end if;
+ else raise exception 'Unknown record kind' using errcode='22023';
+ end case;
+ -- Any kind may carry properties, an object of any keys: a source's detail, the entities a record is about as
+ -- source_keys, and what Data mapper learned.
+ if b ? 'properties' and jsonb_typeof(b->'properties') is distinct from 'object' then raise exception 'Invalid properties' using errcode='22023'; end if;
+end $function$
+;
+reset role;
+revoke create on schema okb_private from okb_writer;
+
+set role okb_owner;
+create index if not exists version_source_keys on okb.record_version using gin((payload->'properties'->'source_keys'))
+ where payload->'properties' ? 'source_keys';
+reset role;
+
+-- ---- Data mapper ----
+
+-- Data mapper's actor id, or null before its first use.
+create or replace function okb_private.data_mapper_id() returns uuid
+language sql stable set search_path=pg_catalog as $$
+ select x.actor_id from okb.actor x
+ where x.actor_kind='application' and x.auth_user_id is null and x.display_name='Data mapper' order by x.actor_id limit 1
+$$;
+
+-- Data mapper's actor id, made the first time, accountable to the first enabled administrator.
+create or replace function okb_private.data_mapper() returns uuid
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare id uuid:=okb_private.data_mapper_id(); admin uuid; previous text;
+begin
+ if id is not null then return id; end if;
+ perform pg_advisory_xact_lock(hashtextextended('okb_private.data_mapper',19483));
+ id:=okb_private.data_mapper_id();
+ if id is not null then return id; end if;
+ select x.actor_id into admin from okb.actor x
+ where x.actor_kind='human' and x.authority_class='administrator' and x.enabled order by x.actor_id limit 1;
+ if admin is null then raise exception 'OKB has no administrator yet' using errcode='55000'; end if;
+ previous:=current_setting('okb.provisioning_actor',true);
+ perform set_config('okb.provisioning_actor',admin::text,true);
+ insert into okb.actor(display_name,actor_kind,accountable_human_id,authority_class,requires_human_approval,enabled)
+ values('Data mapper','application',admin,'restricted',false,true) returning actor_id into id;
+ perform set_config('okb.provisioning_actor',coalesce(previous,''),true);
+ return id;
+end $$;
+
+-- Data mapper's grant to read, add and change model records in the reference scope, where the glossary and the data
+-- dictionary are, given by the actor's accountable administrator when it has none that is live. Returns Data mapper's id.
+create or replace function okb_private.data_mapper_grant() returns uuid
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare id uuid:=okb_private.data_mapper(); admin uuid; ref uuid; previous text;
+begin
+ select s.scope_id into ref from okb.scope s where s.code='reference';
+ if ref is null then raise exception 'OKB has no reference scope, where the glossary is kept' using errcode='55000'; end if;
+ if exists (select 1 from okb.authorisation z where z.executor_actor_id=id and z.scope_id=ref and z.mode='standing_permission'
+   and 'edit'=any(z.allowed_actions) and 'model'=any(z.record_kinds) and okb_private.authority_live(z.authorisation_id)) then
+  return id;
+ end if;
+ select x.accountable_human_id into admin from okb.actor x where x.actor_id=id;
+ previous:=current_setting('okb.provisioning_actor',true);
+ perform set_config('okb.provisioning_actor',admin::text,true);
+ perform okb_private.provision_grant(admin, gen_random_uuid(), id, ref, array['model'], null::uuid, array['read','create','edit'],
+  null::timestamptz, 'Data mapper saves the glossary and the data dictionary it works out from the copies', false);
+ perform set_config('okb.provisioning_actor',coalesce(previous,''),true);
+ return id;
+end $$;
+-- Data mapper's actor id, or an error saying how to make it. OKB makes Data mapper, and its grant, as the postgres
+-- login: this upgrade, or first-administrator.sql in a new project. A signed-in person's request makes no actor.
+create or replace function okb_private.data_mapper_ready() returns uuid
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare id uuid:=okb_private.data_mapper_id();
+begin
+ if id is null then raise exception 'Data mapper is not set up: an administrator applies upgrade 0029-sources' using errcode='55000'; end if;
+ return id;
+end $$;
+revoke all on function okb_private.data_mapper_id(), okb_private.data_mapper(), okb_private.data_mapper_grant(), okb_private.data_mapper_ready() from public, anon, authenticated;
+grant execute on function okb_private.data_mapper_id() to okb_identity, okb_writer, okb_reader;
+
+-- Who acts as Data mapper, for one transaction of one connection: a row is added by okb_private.act_as_data_mapper
+-- for the claimant of a job, and removed when the save ends. current_actor gives Data mapper for that transaction alone.
+create table if not exists okb_private.acting_as (
+ backend_pid integer not null,
+ xact bigint not null,
+ actor_id uuid not null references okb.actor(actor_id),
+ for_actor uuid not null references okb.actor(actor_id),
+ job_id uuid not null,
+ primary key (backend_pid, xact)
+);
+revoke all on okb_private.acting_as from public, anon, authenticated;
+grant select on okb_private.acting_as to okb_identity, okb_reader;
+
+grant create on schema okb_private to okb_identity;
+set role okb_identity;
+-- The signed-in person's actor; or Data mapper, for the rest of a transaction in which act_as_data_mapper made the
+-- person, the claimant of a propose_terms job, act as it.
+CREATE OR REPLACE FUNCTION okb_private.current_actor()
+ RETURNS okb.actor
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog'
+AS $function$
+declare a okb.actor; d okb.actor;
+begin
+ select x.* into a from okb.actor x join okb.actor h on h.actor_id=x.accountable_human_id
+ where x.auth_user_id=okb_private.request_auth_uid() and x.enabled and h.enabled and h.actor_kind='human';
+ if not found then raise exception 'No enabled OKB actor for this Auth user' using errcode='42501'; end if;
+ if coalesce(current_setting('okb.acting_job',true),'')<>'' then
+  select x.* into d from okb_private.acting_as w join okb.actor x on x.actor_id=w.actor_id
+  join okb.actor h on h.actor_id=x.accountable_human_id
+  where w.backend_pid=pg_backend_pid() and w.xact=txid_current_if_assigned() and w.for_actor=a.actor_id
+   and x.enabled and h.enabled and h.actor_kind='human';
+  if found then return d; end if;
+ end if;
+ return a;
+end $function$
+;
+reset role;
+revoke create on schema okb_private from okb_identity;
+
+-- Makes the signed-in person act as Data mapper for the rest of the transaction, while they hold a live claim on the
+-- propose_terms job p_job. Refused otherwise.
+create or replace function okb_private.act_as_data_mapper(p_job uuid) returns uuid
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; j okb_private.job; dm uuid;
+begin
+ a:=okb_private.current_actor();
+ if a.actor_kind<>'human' then raise exception 'Only a person''s claim makes Data mapper save' using errcode='42501'; end if;
+ select * into j from okb_private.job where job_id=p_job;
+ if j.job_id is null or j.kind<>'propose_terms' or j.state<>'claimed' or j.claimed_by is distinct from a.actor_id
+    or not okb_private.job_claim_holds(j.claimed_at) then
+  raise exception 'Data mapper saves only for the person holding a live claim on a propose_terms job: claim it again' using errcode='42501';
+ end if;
+ -- A grant taken away while the claim is live stops Data mapper saving for the person at once.
+ if not coalesce((select s.code from okb.scope s where s.scope_id=j.scope_id)=any(okb_private.embedding_buckets()), false) then
+  raise exception 'Data mapper saves only for a person who may still read, add and change files in the job''s scope' using errcode='42501';
+ end if;
+ dm:=okb_private.data_mapper_ready();
+ insert into okb_private.acting_as(backend_pid, xact, actor_id, for_actor, job_id) values (pg_backend_pid(), txid_current(), dm, a.actor_id, p_job)
+ on conflict (backend_pid, xact) do update set actor_id=excluded.actor_id, for_actor=excluded.for_actor, job_id=excluded.job_id;
+ perform set_config('okb.acting_job', p_job::text, true);
+ return dm;
+end $$;
+
+-- Ends act_as_data_mapper for this transaction.
+create or replace function okb_private.stop_acting() returns void
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+begin
+ delete from okb_private.acting_as where backend_pid=pg_backend_pid() and xact=txid_current_if_assigned();
+ perform set_config('okb.acting_job', '', true);
+end $$;
+
+-- Whether Data mapper acts for a person's claimed job in this transaction.
+create or replace function okb_private.acting_for_job() returns boolean
+language sql stable security definer set search_path=pg_catalog as $$
+ select coalesce(current_setting('okb.acting_job',true),'')<>'' and exists(select 1 from okb_private.acting_as w
+  where w.backend_pid=pg_backend_pid() and w.xact=txid_current_if_assigned() and w.actor_id=okb_private.data_mapper_id())
+$$;
+revoke all on function okb_private.act_as_data_mapper(uuid), okb_private.stop_acting(), okb_private.acting_for_job() from public, anon, authenticated;
+grant execute on function okb_private.act_as_data_mapper(uuid), okb_private.stop_acting(), okb_private.acting_for_job() to okb_reader;
+
+grant create on schema okb_task, okb to okb_reader;
+set role okb_reader;
+-- act_as_data_mapper and stop_acting, for the functions below, which run as the person.
+create or replace function okb_task.act_as_data_mapper(p_job uuid) returns uuid
+language sql volatile security definer set search_path=pg_catalog as $$ select okb_private.act_as_data_mapper(p_job) $$;
+create or replace function okb_task.stop_acting() returns void
+language sql volatile security definer set search_path=pg_catalog as $$ select okb_private.stop_acting() $$;
+
+-- An administrator, or Data mapper saving for a person's claimed propose_terms job.
+create or replace function okb_task.require_administrator() returns void
+language plpgsql stable security definer set search_path=pg_catalog as $$
+begin
+ if (okb_private.read_actor()).authority_class<>'administrator' and not okb_private.acting_for_job() then
+  raise exception 'Administrator authority required' using errcode='42501';
+ end if;
+end $$;
+
+-- The glossary and the data dictionary, saved in Data mapper's name for the person holding a live claim on the
+-- propose_terms job p_job, each as okb_save_term and okb_save_dictionary save them, in the reference scope. A job of a ringfenced system, in a systems_<name> scope, saves them in that scope
+-- alone, with map_ringfenced. Each save is a new version, so a person's correction later keeps Data mapper's.
+create or replace function okb.okb_map_term(p_job uuid, p_term text, p_kind text, p_definition text, p_reason text,
+ p_other_names text[] default '{}', p_from_class text default null, p_to_class text default null) returns jsonb
+language plpgsql set search_path=pg_catalog as $$
+declare m text; c text; r jsonb;
+begin
+ perform okb_task.act_as_data_mapper(p_job);
+ r:=okb_task.map_ringfenced(p_job,'term',jsonb_build_object('term',p_term,'kind',p_kind,'definition',p_definition,'reason',p_reason,
+  'other_names',to_jsonb(coalesce(p_other_names,'{}')),'from_class',p_from_class,'to_class',p_to_class));
+ if r is null then
+  r:=okb_task.save_term(p_term,p_kind,p_definition,p_reason,p_other_names,p_from_class,p_to_class,false);
+ end if;
+ perform okb_task.stop_acting();
+ return r;
+exception when insufficient_privilege then
+ get stacked diagnostics m=message_text, c=pg_exception_context;
+ if split_part(c,E'\n',1) not like '%at RAISE' then raise; end if;
+ return okb_task.refused('okb_map_term',m,'reference','model',null);
+end $$;
+
+create or replace function okb.okb_map_dictionary(p_job uuid, p_table text, p_class text, p_meaning text, p_columns jsonb,
+ p_reason text) returns jsonb
+language plpgsql set search_path=pg_catalog as $$
+declare m text; c text; r jsonb;
+begin
+ perform okb_task.act_as_data_mapper(p_job);
+ r:=okb_task.map_ringfenced(p_job,'dictionary',jsonb_build_object('table',p_table,'class',p_class,'meaning',p_meaning,'columns',p_columns,'reason',p_reason));
+ if r is null then r:=okb_task.save_dictionary(p_table,p_class,p_meaning,p_columns,p_reason,false); end if;
+ perform okb_task.stop_acting();
+ return r;
+exception when insufficient_privilege then
+ get stacked diagnostics m=message_text, c=pg_exception_context;
+ if split_part(c,E'\n',1) not like '%at RAISE' then raise; end if;
+ return okb_task.refused('okb_map_dictionary',m,'reference','model',null);
+end $$;
+
+reset role;
+revoke create on schema okb_task, okb from okb_reader;
+revoke all on function okb_task.act_as_data_mapper(uuid), okb_task.stop_acting() from public, anon;
+grant execute on function okb_task.act_as_data_mapper(uuid), okb_task.stop_acting() to authenticated;
+revoke all on function okb.okb_map_term(uuid,text,text,text,text,text[],text,text),
+ okb.okb_map_dictionary(uuid,text,text,text,jsonb,text) from public, anon;
+grant execute on function okb.okb_map_term(uuid,text,text,text,text,text[],text,text),
+ okb.okb_map_dictionary(uuid,text,text,text,jsonb,text) to authenticated;
+
+-- The glossary's and the data dictionary's rows, kept as before, with two changes: Data mapper changes only what it
+-- saved itself, and a ringfenced system's entries stay records in its own scope.
+grant execute on function okb_private.acting_for_job() to okb_writer;
+grant create on schema okb_private to okb_writer;
+set role okb_writer;
+create or replace function okb_private.keep_reference() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+declare src text:=new.payload->>'source_version'; n jsonb; a jsonb; old_term text; x jsonb; t text;
+begin
+ if src is null or src not in ('okb_save_term','okb_save_dictionary') then return null; end if;
+ n:=new.payload->'graph'->'nodes'->0; a:=n->'attributes';
+ -- Data mapper changes only what it saved itself: a record a person saved last stays theirs, so a job's claimant
+ -- can't change it in Data mapper's name.
+ if new.executor_actor_id=okb_private.data_mapper_id() then
+  if exists (select 1 from okb.record_version p where p.record_id=new.record_id and p.version_id<>new.version_id)
+     and (select p.executor_actor_id from okb.record_version p where p.record_id=new.record_id and p.version_id<>new.version_id
+          order by p.change_no desc limit 1) is distinct from new.executor_actor_id then
+   raise exception 'Data mapper changes only what it saved: a person saved this last, and only a person changes it' using errcode='42501';
+  end if;
+ end if;
+ -- A ringfenced system's term or record kind stays a record in its systems_<name> scope, read only by those
+ -- who read that scope: none of it goes into the tables everyone reads.
+ if okb_private.in_ringfenced_scope(new.record_id) then return null; end if;
+ if not okb_private.in_reference_scope(new.record_id) then
+  raise exception 'A glossary term or a record kind is a model record in the reference scope, or a ringfenced system''s scope' using errcode='23514';
+ end if;
+ if src='okb_save_term' then
+  if jsonb_array_length(new.payload->'graph'->'nodes')<>1 or n->>'type' is distinct from a->>'kind' or n->>'label' is distinct from a->>'term' then
+   raise exception 'A glossary term''s record holds one node, the term' using errcode='23514';
+  end if;
+  select term into old_term from okb.glossary_term where record_id=new.record_id;
+  if old_term is not null and old_term<>a->>'term' then
+   raise exception 'A term''s name is fixed: save "%" as a new term',a->>'term' using errcode='23514';
+  end if;
+  if a->>'kind'='relationship' then
+   foreach t in array array[a->>'from_class',a->>'to_class'] loop
+    if not exists(select 1 from okb.glossary_term g where g.term=t and g.kind='class') then
+     raise exception 'A relationship''s ends are classes, and "%" is not a class in the glossary',t using errcode='23514';
+    end if;
+   end loop;
+  end if;
+  insert into okb.glossary_term(term,kind,definition,other_names,from_class,to_class,record_id,version_id)
+  values(a->>'term',a->>'kind',a->>'definition',coalesce((select array_agg(v order by v) from jsonb_array_elements_text(a->'other_names') v),'{}'),
+   a->>'from_class',a->>'to_class',new.record_id,new.version_id)
+  on conflict (record_id) do update set kind=excluded.kind,definition=excluded.definition,other_names=excluded.other_names,
+   from_class=excluded.from_class,to_class=excluded.to_class,version_id=excluded.version_id;
+  return null;
+ end if;
+ if n->>'type' is distinct from 'table' then raise exception 'A record kind''s record starts with its table node' using errcode='23514'; end if;
+ if exists(select 1 from okb.dictionary_table d where d.record_id=new.record_id and d.table_name<>a->>'table')
+  or exists(select 1 from okb.dictionary_table d where d.table_name=a->>'table' and d.record_id<>new.record_id) then
+  raise exception 'A record kind''s name is fixed: save "%" as a new record kind',a->>'table' using errcode='23514';
+ end if;
+ if not exists(select 1 from okb.glossary_term g where g.term=a->>'class' and g.kind='class') then
+  raise exception 'A record kind needs its glossary class, and "%" is not a class in the glossary',coalesce(a->>'class','') using errcode='23514';
+ end if;
+ delete from okb.dictionary_source where table_name=a->>'table';
+ delete from okb.dictionary_column where table_name=a->>'table';
+ insert into okb.dictionary_table(table_name,class_term,meaning,record_id,version_id) values(a->>'table',a->>'class',a->>'meaning',new.record_id,new.version_id)
+ on conflict (record_id) do update set class_term=excluded.class_term,meaning=excluded.meaning,version_id=excluded.version_id;
+ for x in select value->'attributes' from jsonb_array_elements(new.payload->'graph'->'nodes') where value->>'type'='column' loop
+  insert into okb.dictionary_column(table_name,column_name,type,required,term,meaning,version_id)
+  values(a->>'table',x->>'column',x->>'type',(x->>'required')::boolean,x->>'term',x->>'meaning',new.version_id);
+ end loop;
+ for x in select value->'attributes' from jsonb_array_elements(new.payload->'graph'->'nodes') where value->>'type'='source' loop
+  insert into okb.dictionary_source(table_name,column_name,system,field,version_id)
+  values(a->>'table',x->>'column',x->>'system',x->>'field',new.version_id);
+ end loop;
+ return null;
+end $$;
+reset role;
+revoke create on schema okb_private from okb_writer;
+revoke all on function okb_private.keep_reference() from public, anon, authenticated;
+grant execute on function okb_private.keep_reference() to okb_owner;
+
+-- ---- A ringfenced system's terms and fields ----
+
+-- A ringfenced system's terms and record kinds stay in its own systems_<name> scope, as model records alone: none goes
+-- into the glossary's or the data dictionary's tables, which everyone reads. Only those who read the scope read them,
+-- through okb_get_reference. A term or field that joins a ringfenced system to
+-- another one is saved there too, by a propose_terms job of the ringfenced system.
+
+-- Whether a record is a model record in a systems_<name> scope.
+create or replace function okb_private.in_ringfenced_scope(p_record uuid) returns boolean
+language sql stable security definer set search_path=pg_catalog as $$
+ select exists(select 1 from okb.record r join okb.scope s on s.scope_id=r.scope_id
+  where r.record_id=p_record and r.kind='model' and s.code like 'systems\_%')
+$$;
+
+-- The latest version of each term and record kind kept in a systems_<name> scope, or in p_scope alone.
+create or replace function okb_private.ringfenced_entries(p_scope uuid default null)
+ returns table(scope_id uuid, scope text, record_id uuid, version_id uuid, src text, title text, nodes jsonb)
+language sql stable security definer set search_path=pg_catalog as $$
+ select s.scope_id, s.code, l.record_id, l.version_id, l.payload->>'source_version', l.title, coalesce(l.payload->'graph'->'nodes', '[]'::jsonb)
+ from okb.scope s join okb.record r on r.scope_id=s.scope_id and r.kind='model' and r.deleted_at is null
+ cross join lateral (select v.record_id, v.version_id, v.title, v.payload from okb.record_version v where v.record_id=r.record_id order by v.change_no desc limit 1) l
+ where s.code like 'systems\_%' and (p_scope is null or s.scope_id=p_scope)
+  and l.payload->>'source_version' in ('okb_save_term','okb_save_dictionary')
+$$;
+
+-- A term as the glossary or the scope p_scope holds it: {term, kind}, matched in any case, or null.
+create or replace function okb_private.known_term(p_scope uuid, p_term text) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select coalesce(
+  (select jsonb_build_object('term', g.term, 'kind', g.kind) from okb.glossary_term g where lower(g.term)=lower(btrim(coalesce(p_term,''))) limit 1),
+  (select jsonb_build_object('term', e.nodes->0->'attributes'->>'term', 'kind', e.nodes->0->'attributes'->>'kind')
+   from okb_private.ringfenced_entries(p_scope) e
+   where e.src='okb_save_term' and lower(e.nodes->0->'attributes'->>'term')=lower(btrim(coalesce(p_term,''))) limit 1))
+$$;
+
+-- The ringfenced entries the person reads, in okb_get_reference's shapes, each with its scope: {glossary, tables,
+-- columns, sources}.
+create or replace function okb_private.ringfenced_reference() returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ with mine as (select e.* from okb_private.ringfenced_entries() e where okb_private.can_read_record(e.record_id))
+ select jsonb_build_object(
+  'glossary', (select coalesce(jsonb_agg(jsonb_build_object('term', a->>'term', 'kind', a->>'kind', 'definition', a->>'definition',
+     'other_names', coalesce(a->'other_names', '[]'::jsonb), 'from_class', a->>'from_class', 'to_class', a->>'to_class',
+     'record_id', m.record_id, 'version_id', m.version_id, 'scope', m.scope) order by lower(a->>'term')), '[]'::jsonb)
+   from mine m cross join lateral (select m.nodes->0->'attributes' a) x where m.src='okb_save_term'),
+  'tables', (select coalesce(jsonb_agg(jsonb_build_object('table', a->>'table', 'class', a->>'class', 'meaning', a->>'meaning',
+     'record_id', m.record_id, 'version_id', m.version_id, 'scope', m.scope) order by a->>'table'), '[]'::jsonb)
+   from mine m cross join lateral (select m.nodes->0->'attributes' a) x where m.src='okb_save_dictionary'),
+  'columns', (select coalesce(jsonb_agg(jsonb_build_object('table', m.nodes->0->'attributes'->>'table', 'column', n->'attributes'->>'column',
+     'type', n->'attributes'->>'type', 'required', n->'attributes'->'required', 'term', n->'attributes'->>'term', 'meaning', n->'attributes'->>'meaning',
+     'scope', m.scope) order by m.nodes->0->'attributes'->>'table', n->'attributes'->>'column'), '[]'::jsonb)
+   from mine m cross join lateral jsonb_array_elements(m.nodes) n where m.src='okb_save_dictionary' and n->>'type'='column'),
+  'sources', (select coalesce(jsonb_agg(jsonb_build_object('table', m.nodes->0->'attributes'->>'table', 'column', n->'attributes'->>'column',
+     'system', n->'attributes'->>'system', 'field', n->'attributes'->>'field', 'scope', m.scope)
+     order by m.nodes->0->'attributes'->>'table', n->'attributes'->>'column'), '[]'::jsonb)
+   from mine m cross join lateral jsonb_array_elements(m.nodes) n where m.src='okb_save_dictionary' and n->>'type'='source'))
+$$;
+
+-- Data mapper's grant to read, add and change model records in one scope, given by its accountable administrator when
+-- it has none that is live there. Run as the postgres login: this upgrade gives it in each systems_<name> scope there
+-- is, and an administrator gives it with okb_grant_permission when making a new one.
+create or replace function okb_private.data_mapper_grant_in(p_scope uuid) returns uuid
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare id uuid:=okb_private.data_mapper_ready(); admin uuid; previous text;
+begin
+ if exists (select 1 from okb.authorisation z where z.executor_actor_id=id and z.scope_id=p_scope and z.mode='standing_permission'
+   and 'edit'=any(z.allowed_actions) and 'model'=any(z.record_kinds) and okb_private.authority_live(z.authorisation_id)) then
+  return id;
+ end if;
+ select x.accountable_human_id into admin from okb.actor x where x.actor_id=id;
+ previous:=current_setting('okb.provisioning_actor',true);
+ perform set_config('okb.provisioning_actor',admin::text,true);
+ perform okb_private.provision_grant(admin, gen_random_uuid(), id, p_scope, array['model'], null::uuid, array['read','create','edit'],
+  null::timestamptz, 'Data mapper saves a ringfenced system''s terms and fields in its own scope', false);
+ perform set_config('okb.provisioning_actor',coalesce(previous,''),true);
+ return id;
+end $$;
+
+-- Saves one term or record kind in Data mapper's name in the systems_<name> scope of the propose_terms job p_job, for
+-- the person acting as Data mapper for it in this transaction. p_what is term or dictionary, and p_args holds what
+-- okb_map_term or okb_map_dictionary take. A class, term or system
+-- it names is one in the glossary or in that scope. Returns null for a job outside a systems_<name> scope, which saves
+-- in the reference scope as before.
+create or replace function okb_private.map_ringfenced(p_job uuid, p_what text, p_args jsonb) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare sid uuid; code text; t text; ttl text; payload jsonb; names jsonb; e jsonb; f jsonb; g jsonb; c jsonb; b jsonb; x jsonb; s jsonb;
+ nodes jsonb; col text; n int:=0; rid uuid; latest jsonb; req jsonb; kind text;
+begin
+ select j.scope_id, sc.code into sid, code from okb_private.job j join okb.scope sc on sc.scope_id=j.scope_id where j.job_id=p_job;
+ if code is null or code not like 'systems\_%' then return null; end if;
+ if not okb_private.acting_for_job() or not exists (select 1 from okb_private.acting_as w where w.backend_pid=pg_backend_pid()
+    and w.xact=txid_current_if_assigned() and w.job_id=p_job) then
+  raise exception 'Data mapper saves only for the person holding a live claim on a propose_terms job: claim it again' using errcode='42501';
+ end if;
+ if not exists (select 1 from okb.authorisation z where z.executor_actor_id=okb_private.data_mapper_id() and z.scope_id=sid
+   and z.mode='standing_permission' and 'edit'=any(z.allowed_actions) and 'model'=any(z.record_kinds) and okb_private.authority_live(z.authorisation_id)) then
+  raise exception 'Data mapper has no grant in %: an administrator gives it read, create and edit on model records there', code using errcode='42501';
+ end if;
+ if p_what='term' then
+  t:=btrim(coalesce(p_args->>'term','')); kind:=p_args->>'kind';
+  if length(t) not between 1 and 100 then raise exception 'A term is 1 to 100 characters' using errcode='22023'; end if;
+  if kind is null or kind not in ('term','class','relationship') then raise exception 'A term''s kind is term, class or relationship' using errcode='22023'; end if;
+  if length(btrim(coalesce(p_args->>'definition',''))) not between 1 and 1000 then raise exception 'A definition is 1 to 1000 characters' using errcode='22023'; end if;
+  select coalesce(jsonb_agg(distinct btrim(v)),'[]'::jsonb) into names
+  from jsonb_array_elements_text(case when jsonb_typeof(p_args->'other_names')='array' then p_args->'other_names' else '[]'::jsonb end) v
+  where btrim(v)<>'' and lower(btrim(v))<>lower(t);
+  if jsonb_array_length(names)>20 then raise exception 'A term has at most 20 other names' using errcode='22023'; end if;
+  if kind='relationship' then
+   f:=okb_private.known_term(sid, p_args->>'from_class'); g:=okb_private.known_term(sid, p_args->>'to_class');
+   if f->>'kind' is distinct from 'class' or g->>'kind' is distinct from 'class' then
+    raise exception 'A relationship''s ends are classes in the glossary or in %', code using errcode='23514';
+   end if;
+  end if;
+  ttl:='Glossary: '||t;
+  payload:=jsonb_build_object('model_kind','observed_current','source_version','okb_save_term','source_status','saved',
+   'description',btrim(p_args->>'definition'),'graph',jsonb_build_object('format_version',1,'nodes',jsonb_build_array(jsonb_build_object(
+    'id','term','type',kind,'label',t,'attributes',jsonb_build_object('term',t,'kind',kind,'definition',btrim(p_args->>'definition'),'other_names',names,
+     'from_class',f->>'term','to_class',g->>'term'))),'edges','[]'::jsonb));
+ elsif p_what='dictionary' then
+  t:=btrim(coalesce(p_args->>'table',''));
+  if t !~ '^[a-z][a-z0-9_]{0,62}$' then raise exception 'A record kind''s name is lower case letters, digits and underscores, starting with a letter' using errcode='22023'; end if;
+  if length(btrim(coalesce(p_args->>'meaning',''))) not between 1 and 1000 then raise exception 'A record kind''s meaning is 1 to 1000 characters' using errcode='22023'; end if;
+  c:=okb_private.known_term(sid, p_args->>'class');
+  if c->>'kind' is distinct from 'class' then
+   raise exception 'A record kind needs its class, and "%" is not a class in the glossary or in %',coalesce(btrim(p_args->>'class'),''),code using errcode='23514';
+  end if;
+  if jsonb_typeof(coalesce(p_args->'columns','[]'::jsonb))<>'array' or jsonb_array_length(coalesce(p_args->'columns','[]'::jsonb))>200 then
+   raise exception 'The fields are a list of at most 200' using errcode='22023';
+  end if;
+  nodes:=jsonb_build_array(jsonb_build_object('id','table','type','table','label',t,
+   'attributes',jsonb_build_object('table',t,'class',c->>'term','meaning',btrim(p_args->>'meaning'))));
+  for x in select value from jsonb_array_elements(coalesce(p_args->'columns','[]'::jsonb)) loop
+   col:=btrim(coalesce(x->>'column',''));
+   if col !~ '^[a-z][a-z0-9_]{0,62}$' then raise exception 'A field''s name is lower case letters, digits and underscores, starting with a letter: "%"',col using errcode='22023'; end if;
+   if nodes @> jsonb_build_array(jsonb_build_object('id','column:'||col)) then raise exception 'The field % is given twice',col using errcode='22023'; end if;
+   if length(btrim(coalesce(x->>'type',''))) not between 1 and 40 then raise exception 'The field % has a type of 1 to 40 characters',col using errcode='22023'; end if;
+   if jsonb_typeof(x->'required') is distinct from 'boolean' then raise exception 'The field % says whether it is required, true or false',col using errcode='22023'; end if;
+   if length(btrim(coalesce(x->>'meaning',''))) not between 1 and 1000 then raise exception 'The field % has a meaning of 1 to 1000 characters',col using errcode='22023'; end if;
+   e:=case when coalesce(btrim(x->>'term'),'')<>'' then okb_private.known_term(sid, x->>'term') end;
+   if coalesce(btrim(x->>'term'),'')<>'' and e is null then
+    raise exception 'The field % holds "%", which is not in the glossary or in %',col,btrim(x->>'term'),code using errcode='23514';
+   end if;
+   nodes:=nodes||jsonb_build_array(jsonb_build_object('id','column:'||col,'type','column','label',col,'attributes',jsonb_build_object(
+    'column',col,'type',btrim(x->>'type'),'required',x->'required','term',e->>'term','meaning',btrim(x->>'meaning'))));
+   for s in select value from jsonb_array_elements(case when jsonb_typeof(x->'sources')='array' then x->'sources' else '[]'::jsonb end) loop
+    e:=okb_private.known_term(sid, s->>'system');
+    if e is null then raise exception 'The field % comes from "%", which is not in the glossary or in %',col,coalesce(btrim(s->>'system'),''),code using errcode='23514'; end if;
+    if length(btrim(coalesce(s->>'field',''))) not between 1 and 200 then raise exception 'The field % names its field in % in 1 to 200 characters',col,e->>'term' using errcode='22023'; end if;
+    n:=n+1;
+    nodes:=nodes||jsonb_build_array(jsonb_build_object('id','source:'||n,'type','source','label',btrim(s->>'field'),'attributes',jsonb_build_object(
+     'column',col,'system',e->>'term','field',btrim(s->>'field'))));
+   end loop;
+  end loop;
+  ttl:='Data dictionary: '||t;
+  payload:=jsonb_build_object('model_kind','observed_current','source_version','okb_save_dictionary','source_status','saved',
+   'description',btrim(p_args->>'meaning'),'graph',jsonb_build_object('format_version',1,'nodes',nodes,'edges','[]'::jsonb));
+ else
+  raise exception 'Data mapper saves a term or a dictionary entry' using errcode='22023';
+ end if;
+ select e2.record_id into rid from okb_private.ringfenced_entries(sid) e2 where lower(e2.title)=lower(ttl) order by e2.record_id limit 1;
+ if rid is null then
+  req:=jsonb_build_object('request_id',gen_random_uuid(),'record_id',gen_random_uuid(),'scope_id',sid,'kind','model',
+   'expected_previous_version_id',null,'title',ttl,'reason',p_args->>'reason','payload',payload,'links','[]'::jsonb);
+  return okb_task.save(req,array['create'],false);
+ end if;
+ latest:=okb_task.latest(rid);
+ req:=jsonb_build_object('request_id',gen_random_uuid(),'record_id',rid,'scope_id',sid,'kind','model',
+  'expected_previous_version_id',latest->'version'->'version_id','title',ttl,'reason',p_args->>'reason','payload',payload,
+  'links',okb_task.request_links(latest));
+ return okb_task.save(req,array['edit'],false);
+end $$;
+revoke all on function okb_private.in_ringfenced_scope(uuid), okb_private.ringfenced_entries(uuid), okb_private.known_term(uuid,text),
+ okb_private.ringfenced_reference(), okb_private.data_mapper_grant_in(uuid), okb_private.map_ringfenced(uuid,text,jsonb) from public, anon, authenticated;
+grant execute on function okb_private.in_ringfenced_scope(uuid) to okb_writer;
+grant execute on function okb_private.ringfenced_reference(), okb_private.map_ringfenced(uuid,text,jsonb) to okb_reader;
+
+grant create on schema okb_task, okb to okb_reader;
+set role okb_reader;
+-- map_ringfenced, for okb_map_term and okb_map_dictionary, which run as the person.
+create or replace function okb_task.map_ringfenced(p_job uuid, p_what text, p_args jsonb) returns jsonb
+language sql volatile security definer set search_path=pg_catalog as $$ select okb_private.map_ringfenced(p_job, p_what, p_args) $$;
+
+-- The glossary or the data dictionary, as before, with the entries of each ringfenced system whose scope the person
+-- reads, each with its scope. A person who doesn't read a systems_<name> scope sees none of its terms or fields.
+create or replace function okb.okb_get_reference(p_part text) returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare rf jsonb;
+begin
+ perform okb_private.read_actor();
+ if p_part is null or p_part not in ('glossary','dictionary') then
+  raise exception 'Name the glossary or the dictionary' using errcode='22023';
+ end if;
+ if not okb_private.can_read_scope(okb_private.reference_scope()) then raise exception 'Scope or record unavailable' using errcode='42501'; end if;
+ rf:=okb_private.ringfenced_reference();
+ if p_part='glossary' then
+  return jsonb_build_object('part','glossary','rows',(select coalesce(jsonb_agg(jsonb_build_object('term',term,'kind',kind,'definition',definition,
+    'other_names',to_jsonb(other_names),'from_class',from_class,'to_class',to_class,'record_id',record_id,'version_id',version_id)
+    order by lower(term)),'[]'::jsonb) from okb.glossary_term)||(rf->'glossary'));
+ end if;
+ return jsonb_build_object('part','dictionary',
+  'tables',(select coalesce(jsonb_agg(jsonb_build_object('table',table_name,'class',class_term,'meaning',meaning,'record_id',record_id,'version_id',version_id)
+    order by table_name),'[]'::jsonb) from okb.dictionary_table)||(rf->'tables'),
+  'columns',(select coalesce(jsonb_agg(jsonb_build_object('table',table_name,'column',column_name,'type',type,'required',required,'term',term,'meaning',meaning)
+    order by table_name,column_name),'[]'::jsonb) from okb.dictionary_column)||(rf->'columns'),
+  'sources',(select coalesce(jsonb_agg(jsonb_build_object('table',table_name,'column',column_name,'system',system,'field',field)
+    order by table_name,column_name,system),'[]'::jsonb) from okb.dictionary_source)||(rf->'sources'));
+end $$;
+reset role;
+revoke create on schema okb_task, okb from okb_reader;
+revoke all on function okb_task.map_ringfenced(uuid,text,jsonb) from public, anon;
+grant execute on function okb_task.map_ringfenced(uuid,text,jsonb) to authenticated;
+
+-- ---- Sources ----
+
+-- Every source: the latest version of each model record titled "Source: <name>" in the systems scope or a
+-- systems_<name> scope, with its name, its scope and its payload's properties: name, system, via and objects.
+create or replace function okb_private.sources() returns table(source text, record_id uuid, scope_id uuid, scope text, title text, detail jsonb)
+language sql stable security definer set search_path=pg_catalog as $$
+ select coalesce(nullif(lower(btrim(l.payload->'properties'->>'name')),''), lower(btrim(substr(l.title, 9)))), l.record_id, s.scope_id, s.code, l.title,
+  coalesce(l.payload->'properties', '{}'::jsonb)
+ from okb.scope s join okb.record r on r.scope_id=s.scope_id and r.kind='model' and r.deleted_at is null
+ cross join lateral (select v.title, v.payload, v.record_id from okb.record_version v where v.record_id=r.record_id order by v.change_no desc limit 1) l
+ where s.enabled and (s.code='systems' or s.code like 'systems\_%') and l.title like 'Source: %'
+$$;
+
+-- One source, by its name, or null when no record or more than one holds that name. A second record with a source's
+-- name, in any scope, makes the name stand for neither until one is renamed, so it never takes the first one's place.
+create or replace function okb_private.source_of(p_source text) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select case when count(*)=1 then (array_agg(jsonb_build_object('source', s.source, 'record_id', s.record_id, 'scope_id', s.scope_id,
+  'scope', s.scope, 'title', s.title, 'detail', s.detail)))[1] end
+ from okb_private.sources() s where s.source=lower(btrim(coalesce(p_source,'')))
+$$;
+
+-- Whether an object's api is one source-pull calls: an https:// address with nothing before its host, on a named host
+-- on the internet (not an IP address, localhost or a name a local network keeps), and the key sent as a bearer token,
+-- in a header that isn't one the request itself needs, or as a query parameter.
+create or replace function okb_private.api_holds(p jsonb) returns boolean
+language sql immutable set search_path=pg_catalog as $$
+ select coalesce(jsonb_typeof(p)='object'
+  and coalesce(p->>'url','') ~ '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]#]*)?$'
+  and rtrim(lower(substring(p->>'url' from '^https://([A-Za-z0-9.-]+)')), '.') ~ '^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*$'
+  and rtrim(lower(substring(p->>'url' from '^https://([A-Za-z0-9.-]+)')), '.') !~ '(^|\.)(localhost|local|localdomain|internal|intranet|lan|home|corp|private|arpa)$'
+  and coalesce(p->>'auth','bearer') ~ '^(bearer|header:[A-Za-z][A-Za-z0-9-]{0,63}|query:[A-Za-z_][A-Za-z0-9_.-]{0,63})$'
+  and lower(coalesce(p->>'auth','bearer')) not in ('header:host','header:cookie','header:content-length','header:content-type',
+   'header:transfer-encoding','header:connection','header:proxy-authorization')
+  and coalesce(p->>'cursor_param','cursor') ~ '^[A-Za-z_][A-Za-z0-9_.-]{0,63}$', false)
+$$;
+
+-- A source's objects' apis, by object name, as okb_set_source_hosted keeps them, and that map's SHA-256 in hex, which
+-- the sources card shows the administrator and gives back, so hosted pulls go on only for the apis they saw.
+create or replace function okb_private.source_api(p_detail jsonb) returns jsonb
+language sql immutable set search_path=pg_catalog as $$
+ select coalesce(jsonb_object_agg(o->>'name', o->'api'), '{}'::jsonb)
+ from jsonb_array_elements(case when jsonb_typeof(p_detail->'objects')='array' then p_detail->'objects' else '[]'::jsonb end) o
+ where o ? 'api' and coalesce(btrim(o->>'name'),'')<>''
+$$;
+create or replace function okb_private.source_api_sha(p_detail jsonb) returns text
+language sql immutable set search_path=pg_catalog as $$
+ select encode(sha256(convert_to(okb_private.source_api(p_detail)::text, 'UTF8')), 'hex')
+$$;
+
+-- A source as a person reads it: where its copies are, its objects and whether its hosted pulls are on.
+create or replace function okb_private.source_json(p_source text, p_scope text, p_record uuid, p_detail jsonb) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select jsonb_build_object('source', p_source, 'system', coalesce(p_detail->>'system', p_source), 'via', p_detail->>'via',
+  'scope', p_scope, 'bucket', p_scope, 'folder', 'sources/'||p_source||'/', 'record_id', p_record,
+  'ringfenced', p_scope<>'systems', 'hosted', coalesce((select h.hosted from okb_private.source_hosted h where h.source=p_source), false),
+  'objects', coalesce(p_detail->'objects', '[]'::jsonb), 'api_sha', okb_private.source_api_sha(p_detail),
+  'last_copy', (select max(o->>'last_copy') from jsonb_array_elements(case when jsonb_typeof(p_detail->'objects')='array' then p_detail->'objects' else '[]'::jsonb end) o))
+$$;
+revoke all on function okb_private.sources(), okb_private.source_of(text), okb_private.source_json(text,text,uuid,jsonb),
+ okb_private.api_holds(jsonb), okb_private.source_api(jsonb), okb_private.source_api_sha(jsonb) from public, anon, authenticated;
+
+-- The sources in the scopes the person reads.
+create or replace function okb.okb_list_sources() returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare readable text[];
+begin
+ perform okb_private.read_actor();
+ readable:=array(select okb_storage.usable_buckets('read'));
+ return jsonb_build_object('items', coalesce((select jsonb_agg(okb_private.source_json(s.source, s.scope, s.record_id, s.detail) order by s.source)
+  from okb_private.sources() s where s.scope=any(readable)), '[]'::jsonb));
+end $$;
+
+-- Whether the person may read a source's copies, and where they are: its bucket and folder, its objects, and the date
+-- of its last copy. A person who may not read its scope is refused, and the refusal logged, before any file is opened.
+create or replace function okb.okb_query_scope(p_source text) returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare s jsonb;
+begin
+ perform okb_private.read_actor();
+ s:=okb_private.source_of(p_source);
+ if s is null or not ((s->>'scope')=any(array(select okb_storage.usable_buckets('read')))) then
+  return okb_private.log_refusal('okb_query_scope', 'Refused: no source by that name is in a scope you may read', s->>'scope', 'model', null);
+ end if;
+ return okb_private.source_json(s->>'source', s->>'scope', (s->>'record_id')::uuid, s->'detail');
+end $$;
+
+-- The lane each kind of source job runs in.
+create or replace function okb_private.source_job_lane(p_kind text) returns text
+language sql immutable set search_path=pg_catalog as $$
+ select case when p_kind in ('pull','propose_terms','match_judge','review','query') then 'session'
+  when p_kind in ('profile','match','drift') then 'device' end
+$$;
+
+-- Queues a job for a source: pull, propose_terms, match_judge, review and query in a session; profile, match and drift
+-- on a person's computer. Only a person who may open and change files in the source's scope queues one. A pull,
+-- profile, propose_terms or drift job for an object that already waits is not queued twice. A pull is always a
+-- session's: only the schedule queues a hosted pull, for a source whose hosted pulls are on.
+create or replace function okb.okb_add_source_job(p_source text, p_kind text, p_payload jsonb default '{}'::jsonb, p_object text default null) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare s jsonb; lane text:=okb_private.source_job_lane(p_kind); id uuid; dedupe text; field text; kept jsonb; dropped integer:=0;
+begin
+ perform okb_private.current_actor();
+ if lane is null then raise exception 'A source''s job is pull, profile, propose_terms, match, match_judge, review, drift or query' using errcode='22023'; end if;
+ if p_payload is not null and jsonb_typeof(p_payload)<>'object' then raise exception 'A job''s payload is a JSON object' using errcode='22023'; end if;
+ if pg_column_size(p_payload)>262144 then raise exception 'A job''s payload is 256 KB at most' using errcode='22023'; end if;
+ s:=okb_private.source_of(p_source);
+ if s is null or not ((s->>'scope')=any(okb_private.embedding_buckets())) then
+  return okb_private.log_refusal('okb_add_source_job', 'Refused: no source by that name is in a scope where you may change files', s->>'scope', 'model', null);
+ end if;
+ -- A match job that names no objects compares the scope's objects with a name, an email address or a phone number, as
+ -- the match job queued by itself does. With fewer than two such objects there is nothing to match, and it is refused.
+ if p_kind='match' and coalesce(jsonb_array_length(case when jsonb_typeof(p_payload->'objects')='array' then p_payload->'objects' end), 0)=0 then
+  kept:=okb_private.match_objects((s->>'scope_id')::uuid);
+  if coalesce(jsonb_array_length(kept), 0)<2 then
+   raise exception 'Nothing in % to match yet. A match needs two objects with a field for a name, an email address or a phone number', s->>'scope'
+    using errcode='22023';
+  end if;
+  p_payload:=coalesce(p_payload, '{}'::jsonb)||jsonb_build_object('objects', kept);
+  kept:=null;
+ end if;
+ -- A match job's objects and a match_judge job's pairs may name other sources: each must be in a scope where the person
+ -- may change files too, so nobody queues work that reads, or carries rows from, a scope that isn't theirs.
+ if exists (select 1 from (
+   select o->>'source' as n from jsonb_array_elements(case when jsonb_typeof(p_payload->'objects')='array' then p_payload->'objects' else '[]'::jsonb end) o
+   union all
+   select p->side->>'source' from jsonb_array_elements(case when jsonb_typeof(p_payload->'pairs')='array' then p_payload->'pairs' else '[]'::jsonb end) p
+    cross join (values ('a'), ('b')) v(side)) x
+  where not coalesce((okb_private.source_of(x.n)->>'scope')=any(okb_private.embedding_buckets()), false)) then
+  return okb_private.log_refusal('okb_add_source_job', 'Refused: the job names a source in a scope where you may not change files', s->>'scope', 'model', null);
+ end if;
+ -- A match_judge or review job carries the rows of the records it names, and anyone who may change files in its scope
+ -- may claim it. So each record it names is in a source of the job's own scope, and no row of a ringfenced scope goes
+ -- into a job in a wider one.
+ field:=case p_kind when 'match_judge' then 'pairs' when 'review' then 'items' end;
+ if field is not null and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(p_payload->field)='array' then p_payload->field else '[]'::jsonb end) p
+   cross join (values ('a'), ('b')) v(side)
+  where jsonb_typeof(p->side)='object' and (okb_private.source_of(p->side->>'source')->>'scope') is distinct from (s->>'scope')) then
+  return okb_private.log_refusal('okb_add_source_job', 'Refused: a match_judge or review job names only records of sources in its own scope', s->>'scope', 'model', null);
+ end if;
+ -- A pair a person split, or one already joined, goes to no match_judge or review job, so no later run asks about it again.
+ if field is not null and jsonb_typeof(p_payload->field)='array' then
+  select coalesce(jsonb_agg(p.value order by p.n) filter (where not okb_private.pair_settled(p.value)), '[]'::jsonb),
+   count(*) filter (where okb_private.pair_settled(p.value))
+  into kept, dropped from jsonb_array_elements(p_payload->field) with ordinality p(value, n);
+  if dropped>0 then
+   if jsonb_array_length(kept)=0 then
+    return jsonb_build_object('job_id', null, 'lane', lane, 'kind', p_kind, 'scope', s->>'scope', 'dropped', dropped);
+   end if;
+   p_payload:=p_payload||jsonb_build_object(field, kept);
+  end if;
+ end if;
+ if p_kind in ('pull','profile','propose_terms','drift') then
+  dedupe:=p_kind||':'||(s->>'source')||':'||coalesce(nullif(btrim(p_object),''),'*');
+ end if;
+ id:=okb_private.enqueue_job(lane, p_kind, s->>'scope',
+  coalesce(p_payload,'{}'::jsonb)||jsonb_build_object('source', s->>'source')||case when nullif(btrim(p_object),'') is not null then jsonb_build_object('object', btrim(p_object)) else '{}'::jsonb end,
+  case p_kind when 'pull' then 5 when 'review' then 3 when 'query' then 2 else 6 end, dedupe);
+ return jsonb_build_object('job_id', id, 'lane', lane, 'kind', p_kind, 'scope', s->>'scope')||case when dropped>0 then jsonb_build_object('dropped', dropped) else '{}'::jsonb end;
+end $$;
+
+-- Switches a source's hosted pulls on or off. Administrators only. On needs the source's key in the Vault, kept with the
+-- sources card, as source_key_<name>, and an api on each object to pull that api_holds passes. On keeps the source's
+-- record and its objects' api as they are now, and source-pull calls those alone. The pull kind's hosted function is on
+-- while any source's hosted pulls are.
+create or replace function okb.okb_set_source_hosted(p_source text, p_on boolean, p_api_sha text default null) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; s jsonb; src text; api jsonb:='{}'::jsonb; ok boolean;
+begin
+ a:=okb_private.current_actor();
+ if a.authority_class<>'administrator' then
+  return okb_private.log_refusal('okb_set_source_hosted', 'Refused: only an administrator switches hosted pulls on or off', null, null, null);
+ end if;
+ s:=okb_private.source_of(p_source);
+ if s is null and (select count(*) from okb_private.sources() x where x.source=lower(btrim(coalesce(p_source,''))))>1 then
+  raise exception 'Two sources are named %: rename one first', p_source using errcode='22023';
+ end if;
+ if s is null then raise exception 'No source is named %', p_source using errcode='22023'; end if;
+ src:=s->>'source';
+ if coalesce(p_on,false) then
+  if not exists (select 1 from vault.decrypted_secrets where name='source_key_'||src) then
+   raise exception 'Keep the system''s API key on the sources card first' using errcode='55000';
+  end if;
+  -- The card gives back the SHA-256 of the apis it showed: a call without it, or a record changed since then, is not
+  -- switched on, so the key goes only to the apis the administrator saw.
+  if p_api_sha is null then
+   raise exception 'Turn hosted pulls on from the sources card, which shows the apis of % first', p_source using errcode='40001';
+  end if;
+  if p_api_sha is distinct from okb_private.source_api_sha(s->'detail') then
+   raise exception 'The apis of % changed since the sources card showed them: show the card again', p_source using errcode='40001';
+  end if;
+  select coalesce(jsonb_object_agg(o->>'name', o->'api'), '{}'::jsonb), coalesce(bool_and(okb_private.api_holds(o->'api') and o->>'name' ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'), false) into api, ok
+  from jsonb_array_elements(case when jsonb_typeof(s->'detail'->'objects')='array' then s->'detail'->'objects' else '[]'::jsonb end) o
+  where o ? 'api' and coalesce(btrim(o->>'name'),'')<>'';
+  if api='{}'::jsonb then raise exception 'No object of % has an api to pull', src using errcode='22023'; end if;
+  if not ok then
+   raise exception 'Each api of % is an https:// address on a named internet host, with auth bearer, header:<name> or query:<name>, on an object named with letters, digits, _ . and - alone', src using errcode='22023';
+  end if;
+ end if;
+ insert into okb_private.source_hosted(source, hosted, changed_by, record_id, scope, api)
+ values (src, coalesce(p_on,false), a.actor_id, case when coalesce(p_on,false) then (s->>'record_id')::uuid end,
+  case when coalesce(p_on,false) then s->>'scope' end, api)
+ on conflict (source) do update set hosted=excluded.hosted, changed_by=excluded.changed_by, changed_at=clock_timestamp(),
+  record_id=case when excluded.hosted then excluded.record_id else okb_private.source_hosted.record_id end,
+  scope=case when excluded.hosted then excluded.scope else okb_private.source_hosted.scope end,
+  api=case when excluded.hosted then excluded.api else okb_private.source_hosted.api end;
+ update okb_private.job_settings set hosted_on=exists(select 1 from okb_private.source_hosted h where h.hosted), changed_at=clock_timestamp()
+ where kind='pull';
+ if not coalesce(p_on,false) then
+  update okb_private.job set state='done', finished_at=clock_timestamp(), result=jsonb_build_object('closed_by','okb','reason','Hosted pulls were switched off')
+  where kind='pull' and lane='hosted' and state='waiting' and payload->>'source'=src;
+ end if;
+ return jsonb_build_object('source', src, 'hosted', coalesce(p_on,false));
+end $$;
+
+-- ---- Matches ----
+
+-- A source key as JSON: {source, object, key}, each trimmed, or an error.
+create or replace function okb_private.source_key(p jsonb) returns jsonb
+language plpgsql immutable set search_path=pg_catalog as $$
+begin
+ if p is null or jsonb_typeof(p)<>'object' or coalesce(btrim(p->>'source'),'')='' or coalesce(btrim(p->>'object'),'')='' or coalesce(p->>'key','')='' then
+  raise exception 'A source key names its source, object and key' using errcode='22023';
+ end if;
+ return jsonb_build_object('source', lower(btrim(p->>'source')), 'object', btrim(p->>'object'), 'key', p->>'key');
+end $$;
+
+-- Whether a person split the two keys, and the ban still holds.
+create or replace function okb_private.banned(a jsonb, b jsonb) returns boolean
+language sql stable security definer set search_path=pg_catalog as $$
+ select exists(select 1 from okb_private.not_same n
+  where n.lifted_at is null and ((n.a_source, n.a_object, n.a_key, n.b_source, n.b_object, n.b_key)
+   = (a->>'source', a->>'object', a->>'key', b->>'source', b->>'object', b->>'key')
+   or (n.a_source, n.a_object, n.a_key, n.b_source, n.b_object, n.b_key)
+   = (b->>'source', b->>'object', b->>'key', a->>'source', a->>'object', a->>'key')))
+$$;
+
+-- The live row of one source key, or null.
+create or replace function okb_private.same_as_row(k jsonb) returns okb_private.same_as
+language sql stable security definer set search_path=pg_catalog as $$
+ select * from okb_private.same_as where source=k->>'source' and object=k->>'object' and key=k->>'key' and ended_at is null
+$$;
+
+-- Puts the key k in the entity p_entity: ends its live row, if it has one, and adds a row for it in p_entity, saved by
+-- p_by, confirmed by p_confirmed, with the confidence and the reason. A key already in the entity is left as it is
+-- unless p_replace. Returns whether it added a row.
+create or replace function okb_private.join_entity(k jsonb, p_entity uuid, p_confidence numeric, p_reason jsonb, p_by uuid,
+ p_confirmed uuid, p_replace boolean default false) returns boolean
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare r okb_private.same_as; s jsonb;
+begin
+ s:=okb_private.source_of(k->>'source');
+ if s is null then raise exception 'No source is named %', k->>'source' using errcode='22023'; end if;
+ r:=okb_private.same_as_row(k);
+ if r.same_as_id is not null and r.entity_id=p_entity and not p_replace then return false; end if;
+ if r.same_as_id is not null then
+  update okb_private.same_as set ended_at=clock_timestamp(), ended_by=p_by where same_as_id=r.same_as_id;
+ end if;
+ insert into okb_private.same_as(scope_id, source, object, key, entity_id, label, match_values, confidence, reason, saved_by, confirmed_by)
+ values ((s->>'scope_id')::uuid, k->>'source', k->>'object', k->>'key', p_entity, coalesce(nullif(btrim(k->>'label'),''), r.label),
+  coalesce(nullif(array(select lower(btrim(v)) from jsonb_array_elements_text(case when jsonb_typeof(k->'values')='array' then k->'values' else '[]'::jsonb end) v
+   where btrim(v)<>'' limit 20), '{}'), r.match_values, '{}'), p_confidence, p_reason, p_by, p_confirmed);
+ return true;
+end $$;
+
+-- Moves every key of the entity p_from into p_to, each as a new row with its own confidence and reason, saved by p_by,
+-- so a match that joins two entities leaves one.
+create or replace function okb_private.merge_entity(p_from uuid, p_to uuid, p_by uuid) returns integer
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare n integer;
+begin
+ if p_from=p_to then return 0; end if;
+ with ended as (update okb_private.same_as set ended_at=clock_timestamp(), ended_by=p_by where entity_id=p_from and ended_at is null returning *)
+ insert into okb_private.same_as(scope_id, source, object, key, entity_id, label, match_values, confidence, reason, saved_by, confirmed_by)
+ select e.scope_id, e.source, e.object, e.key, p_to, e.label, e.match_values, e.confidence, e.reason, p_by, e.confirmed_by from ended e;
+ get diagnostics n=row_count;
+ return n;
+end $$;
+
+-- Whether Data mapper may move every key of entity p_e for a claimant whose change scopes are p_mine: each live key is
+-- in one of them, and none was placed by a person.
+create or replace function okb_private.entity_movable(p_e uuid, p_mine text[]) returns boolean
+language sql stable security definer set search_path=pg_catalog as $$
+ select not exists(select 1 from okb_private.same_as x left join okb.scope s on s.scope_id=x.scope_id
+  where x.entity_id=p_e and x.ended_at is null and (x.confirmed_by is not null or not coalesce(s.code=any(p_mine), false)))
+$$;
+
+-- Whether any key of entity p_a is banned from any key of entity p_b, or a key k from any key of entity p_b.
+create or replace function okb_private.entities_banned(p_a uuid, p_b uuid, k jsonb default null) returns boolean
+language sql stable security definer set search_path=pg_catalog as $$
+ select exists(select 1 from okb_private.same_as x join okb_private.same_as y on y.entity_id=p_b and y.ended_at is null
+  where ((p_a is not null and x.entity_id=p_a and x.ended_at is null) or (p_a is null and x.same_as_id is null))
+   and okb_private.banned(jsonb_build_object('source', x.source, 'object', x.object, 'key', x.key), jsonb_build_object('source', y.source, 'object', y.object, 'key', y.key)))
+ or (k is not null and exists(select 1 from okb_private.same_as y where y.entity_id=p_b and y.ended_at is null
+   and okb_private.banned(k, jsonb_build_object('source', y.source, 'object', y.object, 'key', y.key))))
+$$;
+
+-- Whether a pair {a, b} of source keys is settled: a person split it, or its entities hold a split pair, or the two are
+-- one entity already. A pair that doesn't name two keys is not.
+create or replace function okb_private.pair_settled(p jsonb) returns boolean
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare ka jsonb; kb jsonb; ra okb_private.same_as; rb okb_private.same_as;
+begin
+ if jsonb_typeof(p->'a') is distinct from 'object' or jsonb_typeof(p->'b') is distinct from 'object' then return false; end if;
+ begin
+  ka:=okb_private.source_key(p->'a'); kb:=okb_private.source_key(p->'b');
+ exception when invalid_parameter_value then return false;
+ end;
+ if okb_private.banned(ka, kb) then return true; end if;
+ ra:=okb_private.same_as_row(ka); rb:=okb_private.same_as_row(kb);
+ return coalesce((ra.same_as_id is not null and rb.same_as_id is not null and (ra.entity_id=rb.entity_id or okb_private.entities_banned(ra.entity_id, rb.entity_id)))
+  or (ra.same_as_id is not null and rb.same_as_id is null and okb_private.entities_banned(null, ra.entity_id, kb))
+  or (rb.same_as_id is not null and ra.same_as_id is null and okb_private.entities_banned(null, rb.entity_id, ka)), false);
+end $$;
+
+-- Keeps a batch of matches from the claimant of a live match or match_judge job, in Data mapper's name. p_matches is
+-- [{a: {source, object, key, label, values}, b: {...}, confidence, reason}]: confidence 0.9 or above, and a reason with
+-- its rule, such as {"rule": "email", "values": ["j@smith.co"]}. A match without a reason, or below 0.9, refuses the
+-- batch. A pair a person split is skipped. Both sources must be in scopes where the claimant may change files.
+create or replace function okb.okb_save_matches(p_job uuid, p_matches jsonb) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; j okb_private.job; m jsonb; ka jsonb; kb jsonb; ra okb_private.same_as; rb okb_private.same_as;
+ dm uuid; e uuid; c numeric; mine text[]; saved integer:=0; already integer:=0; banned integer:=0; held integer:=0; code text;
+begin
+ a:=okb_private.current_actor();
+ select * into j from okb_private.job where job_id=p_job for update;
+ select s.code into code from okb.scope s where s.scope_id=j.scope_id;
+ if j.job_id is null or j.kind not in ('match','match_judge') or j.state<>'claimed' or j.claimed_by is distinct from a.actor_id
+    or not okb_private.job_claim_holds(j.claimed_at) then
+  return okb_private.log_refusal('okb_save_matches',
+   'Refused: matches are saved only by the person holding a live claim on a match or match_judge job', code, null, null);
+ end if;
+ if p_matches is null or jsonb_typeof(p_matches)<>'array' or jsonb_array_length(p_matches)>500 then
+  raise exception 'The matches are a list of at most 500' using errcode='22023';
+ end if;
+ mine:=okb_private.embedding_buckets();
+ dm:=okb_private.data_mapper_ready();
+ for m in select value from jsonb_array_elements(p_matches) loop
+  if jsonb_typeof(m->'reason') is distinct from 'object' or jsonb_typeof(m->'reason'->'rule') is distinct from 'string' or btrim(m->'reason'->>'rule')='' then
+   raise exception 'Every match carries its reason, with the rule it was made by' using errcode='23514';
+  end if;
+  c:=(m->>'confidence')::numeric;
+  if c is null or c<0.9 or c>1 then
+   raise exception 'A match is saved at 0.9 confidence or above: give one below to match_judge' using errcode='22023';
+  end if;
+  ka:=okb_private.source_key(m->'a')||jsonb_build_object('label', m->'a'->'label', 'values', m->'a'->'values');
+  kb:=okb_private.source_key(m->'b')||jsonb_build_object('label', m->'b'->'label', 'values', m->'b'->'values');
+  if not coalesce((okb_private.source_of(ka->>'source')->>'scope')=any(mine), false)
+     or not coalesce((okb_private.source_of(kb->>'source')->>'scope')=any(mine), false) then
+   return okb_private.log_refusal('okb_save_matches', 'Refused: a match names a source in a scope where you may not change files', code, null, null);
+  end if;
+  if okb_private.banned(ka, kb) then banned:=banned+1; continue; end if;
+  ra:=okb_private.same_as_row(ka); rb:=okb_private.same_as_row(kb);
+  if ra.same_as_id is not null and rb.same_as_id is not null and ra.entity_id=rb.entity_id then already:=already+1; continue; end if;
+  -- A pair whose entities hold a split pair stays apart, and so do two entities a person placed.
+  if (ra.same_as_id is not null and rb.same_as_id is not null and (okb_private.entities_banned(ra.entity_id, rb.entity_id)
+      or (ra.confirmed_by is not null and rb.confirmed_by is not null)))
+     or (ra.same_as_id is not null and rb.same_as_id is null and okb_private.entities_banned(null, ra.entity_id, kb))
+     or (rb.same_as_id is not null and ra.same_as_id is null and okb_private.entities_banned(null, rb.entity_id, ka)) then
+   banned:=banned+1; continue;
+  end if;
+  if ra.same_as_id is null and rb.same_as_id is null then
+   e:=gen_random_uuid();
+   perform okb_private.join_entity(ka, e, c, m->'reason', dm, null);
+   perform okb_private.join_entity(kb, e, c, m->'reason', dm, null);
+  elsif rb.same_as_id is null then
+   perform okb_private.join_entity(kb, ra.entity_id, c, m->'reason', dm, null);
+  elsif ra.same_as_id is null then
+   perform okb_private.join_entity(ka, rb.entity_id, c, m->'reason', dm, null);
+  -- Two entities join only by moving one whose every key the claimant may change and no person placed; otherwise the
+  -- pair is held for a person.
+  elsif okb_private.entity_movable(ra.entity_id, mine) and (rb.confirmed_by is not null or not okb_private.entity_movable(rb.entity_id, mine)) then
+   perform okb_private.merge_entity(ra.entity_id, rb.entity_id, dm);
+  elsif okb_private.entity_movable(rb.entity_id, mine) then
+   perform okb_private.merge_entity(rb.entity_id, ra.entity_id, dm);
+  else
+   held:=held+1; continue;
+  end if;
+  saved:=saved+1;
+ end loop;
+ return jsonb_build_object('saved', saved, 'already', already, 'skipped_banned', banned, 'held', held);
+end $$;
+
+-- A person's "Not the same" or "Same as…", in their name. p_same false splits the two keys: the pair is banned from
+-- matching again, and b leaves a's entity for one of its own. p_same true lifts any ban on the pair and puts b in a's
+-- entity. Each keeps the earlier rows. The person must be able to change files in both sources' scopes.
+create or replace function okb.okb_confirm_match(p_a jsonb, p_b jsonb, p_same boolean, p_reason text) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; ka jsonb; kb jsonb; ra okb_private.same_as; rb okb_private.same_as; mine text[]; lo jsonb; hi jsonb; e uuid;
+ why jsonb;
+begin
+ a:=okb_private.current_actor();
+ if p_same is null then raise exception 'Say whether the two are the same' using errcode='22023'; end if;
+ if length(btrim(coalesce(p_reason,''))) not between 1 and 2000 then raise exception 'Give the reason, in 1 to 2000 characters' using errcode='22023'; end if;
+ ka:=okb_private.source_key(p_a); kb:=okb_private.source_key(p_b);
+ if ka=kb then raise exception 'Name two different records' using errcode='22023'; end if;
+ mine:=okb_private.embedding_buckets();
+ if not coalesce((okb_private.source_of(ka->>'source')->>'scope')=any(mine), false)
+    or not coalesce((okb_private.source_of(kb->>'source')->>'scope')=any(mine), false) then
+  return okb_private.log_refusal('okb_confirm_match', 'Refused: you may change matches only between sources in scopes where you may change files', null, null, null);
+ end if;
+ if (ka->>'source', ka->>'object', ka->>'key') < (kb->>'source', kb->>'object', kb->>'key') then lo:=ka; hi:=kb; else lo:=kb; hi:=ka; end if;
+ ra:=okb_private.same_as_row(ka); rb:=okb_private.same_as_row(kb);
+ why:=jsonb_build_object('rule', case when p_same then 'person' else 'split' end, 'by', a.display_name, 'text', btrim(p_reason));
+ if p_same then
+  update okb_private.not_same set lifted_at=clock_timestamp(), lifted_by=a.actor_id
+  where lifted_at is null and (a_source, a_object, a_key, b_source, b_object, b_key)=(lo->>'source', lo->>'object', lo->>'key', hi->>'source', hi->>'object', hi->>'key');
+  e:=coalesce(ra.entity_id, rb.entity_id, gen_random_uuid());
+  if ra.same_as_id is null then perform okb_private.join_entity(ka, e, 1, why, a.actor_id, a.actor_id); end if;
+  perform okb_private.join_entity(kb, e, 1, why, a.actor_id, a.actor_id, true);
+ else
+  insert into okb_private.not_same(a_source, a_object, a_key, b_source, b_object, b_key, split_by, reason)
+  values (lo->>'source', lo->>'object', lo->>'key', hi->>'source', hi->>'object', hi->>'key', a.actor_id, btrim(p_reason))
+  on conflict (a_source, a_object, a_key, b_source, b_object, b_key) where lifted_at is null do nothing;
+  if ra.same_as_id is not null and rb.same_as_id is not null and ra.entity_id=rb.entity_id then
+   perform okb_private.join_entity(kb, gen_random_uuid(), 1, why, a.actor_id, a.actor_id, true);
+  end if;
+ end if;
+ return jsonb_build_object('same', p_same, 'a', okb_private.same_as_json(okb_private.same_as_row(ka)),
+  'b', okb_private.same_as_json(okb_private.same_as_row(kb)));
+end $$;
+
+-- One match as a person reads it.
+create or replace function okb_private.same_as_json(r okb_private.same_as) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select case when r.same_as_id is null then null else jsonb_build_object('entity', r.entity_id, 'source', r.source, 'object', r.object, 'key', r.key,
+  'label', r.label, 'confidence', r.confidence, 'reason', r.reason, 'saved_by', okb_private.actor_name(r.saved_by),
+  'confirmed_by', okb_private.actor_name(r.confirmed_by), 'saved_at', r.saved_at) end
+$$;
+
+-- The keys of one entity in the scopes the person reads, oldest first.
+create or replace function okb_private.entity_keys(p_entity uuid) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select coalesce(jsonb_agg(okb_private.same_as_json(r) order by r.saved_at, r.source, r.object, r.key), '[]'::jsonb)
+ from okb_private.same_as r join okb.scope s on s.scope_id=r.scope_id
+ where r.entity_id=p_entity and r.ended_at is null and s.code=any(array(select okb_storage.usable_buckets('read')))
+$$;
+
+-- Looks up a source key: its entity, and every key of that entity, each with its confidence and reason, in the scopes
+-- the person reads. entity is null for a key no match holds, or one in a scope the person can't read.
+create or replace function okb.okb_get_same_as(p_source text, p_object text, p_key text) returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare r okb_private.same_as;
+begin
+ perform okb_private.read_actor();
+ r:=okb_private.same_as_row(okb_private.source_key(jsonb_build_object('source', p_source, 'object', p_object, 'key', p_key)));
+ if r.same_as_id is null or not exists (select 1 from okb.scope s where s.scope_id=r.scope_id and s.code=any(array(select okb_storage.usable_buckets('read')))) then
+  return jsonb_build_object('entity', null, 'keys', '[]'::jsonb);
+ end if;
+ return jsonb_build_object('entity', r.entity_id, 'keys', okb_private.entity_keys(r.entity_id));
+end $$;
+
+-- The entities a person may read that fit p_words: a source key written source/object/key, an email address or
+-- phone number one of its records holds, or words of a name as a source gives it. At most 20.
+create or replace function okb.okb_find_entities(p_words text) returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare w text:=btrim(coalesce(p_words,'')); readable text[];
+begin
+ perform okb_private.read_actor();
+ if length(w) not between 1 and 500 then raise exception 'Give a key, an email address or words of a name' using errcode='22023'; end if;
+ readable:=array(select okb_storage.usable_buckets('read'));
+ return jsonb_build_object('items', coalesce((select jsonb_agg(x order by x->>'label') from (
+  select distinct on (r.entity_id) jsonb_build_object('entity', r.entity_id, 'label', r.label, 'source', r.source, 'object', r.object, 'key', r.key) x
+  from okb_private.same_as r join okb.scope s on s.scope_id=r.scope_id
+  where r.ended_at is null and s.code=any(readable)
+   and ((r.source||'/'||r.object||'/'||r.key)=w or r.match_values @> array[lower(w)]
+    or (w !~ '[@/]' and not exists (select 1 from regexp_split_to_table(lower(w), '\s+') t where t<>'' and position(t in lower(coalesce(r.label,'')))=0)))
+  order by r.entity_id, r.saved_at limit 20) q), '[]'::jsonb));
+end $$;
+
+-- Everything OKB holds about one entity, within the person's grants: its keys, each with its source, confidence and
+-- reason, and the latest version of each record the person reads whose properties.source_keys name one of them.
+create or replace function okb.okb_get_entity(p_entity uuid) returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare keys jsonb; names jsonb;
+begin
+ perform okb_private.read_actor();
+ if p_entity is null then raise exception 'Name the entity' using errcode='22023'; end if;
+ keys:=okb_private.entity_keys(p_entity);
+ if jsonb_array_length(keys)=0 then
+  return okb_private.log_refusal('okb_get_entity', 'Refused: no entity by that id is in a scope you may read', null, null, null);
+ end if;
+ select coalesce(jsonb_agg(k->>'source'||'/'||(k->>'object')||'/'||(k->>'key')), '[]'::jsonb) into names from jsonb_array_elements(keys) k;
+ return jsonb_build_object('entity', p_entity, 'keys', keys,
+  'sources', (select coalesce(jsonb_agg(distinct okb_private.source_json(s.source, s.scope, s.record_id, s.detail)), '[]'::jsonb)
+   from okb_private.sources() s where s.source in (select k->>'source' from jsonb_array_elements(keys) k)
+    and s.scope=any(array(select okb_storage.usable_buckets('read')))),
+  'records', coalesce((select jsonb_agg(jsonb_build_object('record_id', v.record_id, 'title', v.title, 'kind', r.kind,
+    'scope_name', okb_private.scope_name(r.scope_id), 'recorded_at', v.recorded_at) order by v.recorded_at desc)
+   from okb.record_version v join okb.record r on r.record_id=v.record_id
+   where v.payload->'properties' ? 'source_keys' and (v.payload->'properties'->'source_keys') ?| array(select jsonb_array_elements_text(names))
+    and r.deleted_at is null and v.change_no=(select max(x.change_no) from okb.record_version x where x.record_id=v.record_id)
+    and okb_private.can_read_record(r.record_id)), '[]'::jsonb));
+end $$;
+
+-- What Data mapper saved in its latest runs, from the result of each propose_terms job done in the last 30 days in the
+-- scopes the person reads, and how many items wait for a person, by kind, in the review jobs that wait.
+create or replace function okb.okb_source_report() returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare readable text[];
+begin
+ perform okb_private.read_actor();
+ readable:=array(select okb_storage.usable_buckets('read'));
+ return jsonb_build_object(
+  'runs', coalesce((select jsonb_agg(x.r order by x.at desc) from (select j.finished_at at, (j.result->'report')||jsonb_build_object('finished_at', j.finished_at) r
+   from okb_private.job j join okb.scope s on s.scope_id=j.scope_id
+   where j.kind='propose_terms' and j.state='done' and j.result ? 'report' and j.finished_at>clock_timestamp()-interval '30 days' and s.code=any(readable)
+   order by j.finished_at desc limit 5) x), '[]'::jsonb),
+  'waiting', coalesce((select jsonb_object_agg(k, n) from (select coalesce(i->>'kind','item') k, count(*) n
+   from okb_private.job j join okb.scope s on s.scope_id=j.scope_id
+   cross join lateral jsonb_array_elements(case when jsonb_typeof(j.payload->'items')='array' then j.payload->'items' else '[]'::jsonb end) i
+   where j.kind='review' and j.state in ('waiting','claimed') and s.code=any(readable) group by 1) w), '{}'::jsonb));
+end $$;
+
+revoke all on function okb_private.source_job_lane(text), okb_private.source_key(jsonb), okb_private.banned(jsonb,jsonb),
+ okb_private.same_as_row(jsonb), okb_private.join_entity(jsonb,uuid,numeric,jsonb,uuid,uuid,boolean),
+ okb_private.merge_entity(uuid,uuid,uuid), okb_private.entity_movable(uuid,text[]), okb_private.entities_banned(uuid,uuid,jsonb), okb_private.pair_settled(jsonb),
+ okb_private.same_as_json(okb_private.same_as), okb_private.entity_keys(uuid) from public, anon, authenticated;
+revoke all on function okb.okb_list_sources(), okb.okb_query_scope(text), okb.okb_add_source_job(text,text,jsonb,text),
+ okb.okb_set_source_hosted(text,boolean,text), okb.okb_save_matches(uuid,jsonb), okb.okb_confirm_match(jsonb,jsonb,boolean,text),
+ okb.okb_get_same_as(text,text,text), okb.okb_find_entities(text), okb.okb_get_entity(uuid), okb.okb_source_report()
+ from public, anon;
+grant execute on function okb.okb_list_sources(), okb.okb_query_scope(text), okb.okb_add_source_job(text,text,jsonb,text),
+ okb.okb_set_source_hosted(text,boolean,text), okb.okb_save_matches(uuid,jsonb), okb.okb_confirm_match(jsonb,jsonb,boolean,text),
+ okb.okb_get_same_as(text,text,text), okb.okb_find_entities(text), okb.okb_get_entity(uuid), okb.okb_source_report()
+ to authenticated;
+
+-- ---- The schedule's source jobs, and the hosted lane ----
+
+-- Every 15 minutes: a hosted pull for each object an administrator switched on, of each source whose record is still
+-- there, unless one waits. Returns how many it queued.
+create or replace function okb_private.sources_dispatch() returns integer
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare s record; o text; n integer:=0;
+begin
+ for s in select h.source, h.api, x.scope from okb_private.source_hosted h join okb_private.sources() x on x.record_id=h.record_id where h.hosted loop
+  for o in select key from jsonb_each(s.api) loop
+   perform okb_private.enqueue_job('hosted', 'pull', s.scope, jsonb_build_object('source', s.source, 'object', o), 5,
+    'pull:hosted:'||s.source||':'||o);
+   n:=n+1;
+  end loop;
+ end loop;
+ return n;
+end $$;
+
+-- What source-pull needs for one hosted pull: the scope of the record an administrator switched on, the object's api as
+-- it was then, and the object's date and key fields as the record holds them now. Null when the pull isn't switched on.
+create or replace function okb_private.hosted_source(p_source text, p_object text) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select jsonb_build_object('source', h.source, 'scope', x.scope, 'system', coalesce(x.detail->>'system', h.source), 'api', h.api->p_object,
+  'date', l.o->>'date', 'key', l.o->>'key')
+ from okb_private.source_hosted h join okb_private.sources() x on x.record_id=h.record_id
+ left join lateral (select value as o from jsonb_array_elements(case when jsonb_typeof(x.detail->'objects')='array' then x.detail->'objects' else '[]'::jsonb end)
+  where value->>'name'=p_object limit 1) l on true
+ where h.source=p_source and h.hosted and h.api ? p_object and x.scope=h.scope
+$$;
+
+-- Each week: a drift job for each object of each source, for a person's computer. Returns how many it queued.
+create or replace function okb_private.drift_dispatch() returns integer
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare s record; o jsonb; n integer:=0;
+begin
+ for s in select * from okb_private.sources() loop
+  for o in select value from jsonb_array_elements(case when jsonb_typeof(s.detail->'objects')='array' then s.detail->'objects' else '[]'::jsonb end) loop
+   perform okb_private.enqueue_job('device', 'drift', s.scope, jsonb_build_object('source', s.source, 'object', o->>'name'), 7,
+    'drift:'||s.source||':'||(o->>'name'));
+   n:=n+1;
+  end loop;
+ end loop;
+ return n;
+end $$;
+
+-- The hosted function source-pull's side of the queue, run with its own database login: it claims one waiting hosted
+-- job of the kind for 10 minutes, in Data mapper's name, with its source's hosted cursor, and finishes it, keeping the
+-- object's new cursor. Nobody signed in calls these.
+create or replace function okb_private.claim_hosted_job(p_kind text) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare j okb_private.job; dm uuid:=okb_private.data_mapper_ready();
+begin
+ with picked as materialized (
+  select w.job_id from okb_private.job w where w.lane='hosted' and w.kind=p_kind and w.attempts<5
+   and (w.state='waiting' or (w.state='claimed' and not okb_private.job_claim_holds(w.claimed_at)))
+   and (w.kind<>'pull' or exists (select 1 from okb_private.source_hosted h where h.source=w.payload->>'source' and h.hosted))
+  order by w.priority, w.created_at limit 1 for update of w skip locked)
+ update okb_private.job u set state='claimed', attempts=u.attempts+1, claimed_by=dm, claimed_at=clock_timestamp()
+ from picked p where u.job_id=p.job_id returning u.* into j;
+ if j.job_id is null then return jsonb_build_object('job', null); end if;
+ perform okb_private.end_lapsed_claims(j.job_id);
+ insert into okb_private.job_claim(job_id, claimed_by, claimed_at) values (j.job_id, dm, j.claimed_at);
+ return jsonb_build_object('job', okb_private.job_json(j), 'cursor',
+  (select h.cursors->(j.payload->>'object') from okb_private.source_hosted h where h.source=j.payload->>'source'));
+end $$;
+
+create or replace function okb_private.finish_hosted_job(p_job uuid, p_result jsonb, p_error text default null) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare j okb_private.job; dm uuid:=okb_private.data_mapper_ready();
+begin
+ select * into j from okb_private.job where job_id=p_job and lane='hosted' and state='claimed' and claimed_by=dm for update;
+ if j.job_id is null then raise exception 'That hosted job is not claimed' using errcode='55000'; end if;
+ if p_error is null then
+  update okb_private.job set state='done', result=coalesce(p_result,'{}'::jsonb), error=null, finished_at=clock_timestamp() where job_id=p_job returning * into j;
+  if j.kind='pull' and p_result ? 'cursor' then
+   update okb_private.source_hosted set cursors=cursors||jsonb_build_object(j.payload->>'object', p_result->'cursor') where source=j.payload->>'source';
+  end if;
+ else
+  update okb_private.job set result=p_result, error=left(p_error, 2000),
+   state=case when attempts>=5 then 'failed' else 'claimed' end, finished_at=case when attempts>=5 then clock_timestamp() end
+  where job_id=p_job returning * into j;
+ end if;
+ update okb_private.job_claim set ended_at=clock_timestamp(), outcome=case when p_error is null then 'done' else 'error' end, error=left(p_error, 2000)
+ where claim_id=(select c.claim_id from okb_private.job_claim c where c.job_id=p_job and c.claimed_by=dm and c.ended_at is null order by c.claimed_at desc limit 1);
+ return jsonb_build_object('job', okb_private.job_json(j));
+end $$;
+revoke all on function okb_private.hosted_source(text,text) from public, anon, authenticated;
+revoke all on function okb_private.sources_dispatch(), okb_private.drift_dispatch(), okb_private.claim_hosted_job(text),
+ okb_private.finish_hosted_job(uuid,jsonb,text) from public, anon, authenticated;
+
+-- ---- Fixes from the first live check ----
+
+grant create on schema okb_task, okb to okb_reader;
+set role okb_reader;
+CREATE OR REPLACE FUNCTION okb.okb_get_history(p_record_id uuid, p_cutoff bigint DEFAULT NULL::bigint, p_cursor bigint DEFAULT 0, p_limit integer DEFAULT 100)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog'
+AS $function$
+declare c bigint; result jsonb;
+begin
+ c:=okb_private.read_cutoff(p_cutoff);
+ -- The first page may give null for its cursor and its size, as a call that leaves them out does.
+ p_cursor:=coalesce(p_cursor,0); p_limit:=coalesce(p_limit,100);
+ if p_limit not between 1 and 100 or p_cursor<0 or p_cursor>c then raise exception 'Invalid history page' using errcode='22023'; end if;
+ with page as (select v.* from okb.record_version v where v.record_id=p_record_id and v.change_no<=c and v.change_no>p_cursor order by v.change_no limit p_limit),
+ changes as (select v.change_no,to_jsonb(v)||jsonb_build_object('scope_id',(select scope_id from okb.record where record_id=v.record_id),'changed_fields',
+  coalesce((select jsonb_agg(k order by k) from (select jsonb_object_keys(v.payload) k union select jsonb_object_keys(prev.payload) k) keys where v.payload->k is distinct from prev.payload->k),'[]'::jsonb)
+   ||case when v.title is distinct from prev.title then '["title"]'::jsonb else '[]'::jsonb end
+   ||case when
+    coalesce((select jsonb_agg(to_jsonb(l)-array['link_id','source_version_id'] order by l.target_version_id,l.relation,l.locator,l.note) from okb.version_link l where l.source_version_id=v.version_id),'[]'::jsonb)
+    is distinct from
+    coalesce((select jsonb_agg(to_jsonb(l)-array['link_id','source_version_id'] order by l.target_version_id,l.relation,l.locator,l.note) from okb.version_link l where l.source_version_id=prev.version_id),'[]'::jsonb)
+    then '["links"]'::jsonb else '[]'::jsonb end,
+  'links',coalesce((select jsonb_agg(to_jsonb(l) order by l.link_id) from okb.version_link l where l.source_version_id=v.version_id),'[]'::jsonb)) item
+ from page v left join okb.record_version prev on prev.version_id=v.previous_version_id)
+ select jsonb_build_object('cutoff',c,'items',coalesce(jsonb_agg(item order by change_no),'[]'::jsonb),'next_cursor',case when count(*)=p_limit then max(change_no) end,
+  'deleted',(select to_jsonb(x) from okb.record_deletion x join okb.record r using(record_id) where x.record_id=p_record_id)) into result from changes;
+ return result;
+end $function$
+;
+
+-- Saves one record kind of the data dictionary, with its glossary class, its meaning and its fields,
+-- as a new version of its model record in the reference scope, under the caller's grant there, or
+-- with p_preview returns the request and grant it would save with. p_columns is
+-- [{column, type, required, term, meaning, sources: [{system, field}]}]: term, when given, is a
+-- glossary term, and each source's system is a glossary term, such as Loop. The fields given replace
+-- the record kind's fields.
+create or replace function okb_task.save_dictionary(p_table text, p_class text, p_meaning text, p_columns jsonb, p_reason text,
+ p_preview boolean default false) returns jsonb
+language plpgsql set search_path=pg_catalog as $$
+declare sid uuid:=(okb_task.scope('reference')->>'scope_id')::uuid; t text:=btrim(coalesce(p_table,'')); e jsonb; c jsonb; x jsonb; s jsonb;
+ nodes jsonb; payload jsonb; req jsonb; latest jsonb; col text; n int:=0; raw text; given jsonb:='{}';
+begin
+ if t !~ '^[a-z][a-z0-9_]{0,62}$' then raise exception 'A record kind''s name is lower case letters, digits and underscores, starting with a letter' using errcode='22023'; end if;
+ if length(btrim(coalesce(p_meaning,''))) not between 1 and 1000 then raise exception 'A record kind''s meaning is 1 to 1000 characters' using errcode='22023'; end if;
+ c:=okb_task.glossary_entry(p_class);
+ if c is null or c->>'kind'<>'class' then
+  raise exception 'A record kind needs its glossary class, and "%" is not a class in the glossary',coalesce(btrim(p_class),'') using errcode='23514';
+ end if;
+ if jsonb_typeof(coalesce(p_columns,'[]'::jsonb))<>'array' or jsonb_array_length(coalesce(p_columns,'[]'::jsonb))>200 then
+  raise exception 'The fields are a list of at most 200' using errcode='22023';
+ end if;
+ nodes:=jsonb_build_array(jsonb_build_object('id','table','type','table','label',t,
+  'attributes',jsonb_build_object('table',t,'class',c->>'term','meaning',btrim(p_meaning))));
+ for x in select value from jsonb_array_elements(coalesce(p_columns,'[]'::jsonb)) loop
+  -- A field's name is kept in snake case, such as html_link for htmlLink, with the name it was given as given_as.
+  raw:=btrim(coalesce(x->>'column',''));
+  col:=lower(btrim(regexp_replace(regexp_replace(regexp_replace(raw,'([A-Z]+)([A-Z][a-z])','\1_\2','g'),'([a-z0-9])([A-Z])','\1_\2','g'),'[^A-Za-z0-9]+','_','g'),'_'));
+  if col !~ '^[a-z][a-z0-9_]{0,62}$' then raise exception 'A field''s name is letters, digits and underscores, starting with a letter: "%"',raw using errcode='22023'; end if;
+  if given ? col then
+   if given->>col<>raw then raise exception 'The fields "%" and "%" are both % in the dictionary: give one of them another name',given->>col,raw,col using errcode='22023'; end if;
+   raise exception 'The field % is given twice',col using errcode='22023';
+  end if;
+  given:=given||jsonb_build_object(col,raw);
+  if length(btrim(coalesce(x->>'type',''))) not between 1 and 40 then raise exception 'The field % has a type of 1 to 40 characters',col using errcode='22023'; end if;
+  if jsonb_typeof(x->'required') is distinct from 'boolean' then raise exception 'The field % says whether it is required, true or false',col using errcode='22023'; end if;
+  if length(btrim(coalesce(x->>'meaning',''))) not between 1 and 1000 then raise exception 'The field % has a meaning of 1 to 1000 characters',col using errcode='22023'; end if;
+  e:=case when coalesce(btrim(x->>'term'),'')<>'' then okb_task.glossary_entry(x->>'term') end;
+  if coalesce(btrim(x->>'term'),'')<>'' and e is null then
+   raise exception 'The field % holds "%", which is not in the glossary',col,btrim(x->>'term') using errcode='23514';
+  end if;
+  nodes:=nodes||jsonb_build_array(jsonb_build_object('id','column:'||col,'type','column','label',col,'attributes',jsonb_build_object(
+   'column',col,'type',btrim(x->>'type'),'required',x->'required','term',e->>'term','meaning',btrim(x->>'meaning'))
+   ||case when raw<>col then jsonb_build_object('given_as',raw) else '{}'::jsonb end));
+  for s in select value from jsonb_array_elements(case when jsonb_typeof(x->'sources')='array' then x->'sources' else '[]'::jsonb end) loop
+   e:=okb_task.glossary_entry(s->>'system');
+   if e is null then raise exception 'The field % comes from "%", which is not in the glossary',col,coalesce(btrim(s->>'system'),'') using errcode='23514'; end if;
+   if length(btrim(coalesce(s->>'field',''))) not between 1 and 200 then raise exception 'The field % names its field in % in 1 to 200 characters',col,e->>'term' using errcode='22023'; end if;
+   n:=n+1;
+   nodes:=nodes||jsonb_build_array(jsonb_build_object('id','source:'||n,'type','source','label',btrim(s->>'field'),'attributes',jsonb_build_object(
+    'column',col,'system',e->>'term','field',btrim(s->>'field'))));
+  end loop;
+ end loop;
+ payload:=jsonb_build_object('model_kind','observed_current','source_version','okb_save_dictionary','source_status','saved',
+  'description',btrim(p_meaning),'graph',jsonb_build_object('format_version',1,'nodes',nodes,'edges','[]'::jsonb));
+ e:=okb_task.dictionary_entry(t);
+ if e is null then
+  req:=jsonb_build_object('request_id',gen_random_uuid(),'record_id',gen_random_uuid(),'scope_id',sid,'kind','model',
+   'expected_previous_version_id',null,'title','Data dictionary: '||t,'reason',p_reason,'payload',payload,'links','[]'::jsonb);
+  return okb_task.save(req,array['create'],p_preview);
+ end if;
+ latest:=okb_task.latest((e->>'record_id')::uuid);
+ req:=jsonb_build_object('request_id',gen_random_uuid(),'record_id',e->'record_id','scope_id',sid,'kind','model',
+  'expected_previous_version_id',latest->'version'->'version_id','title','Data dictionary: '||t,'reason',p_reason,'payload',payload,
+  'links',okb_task.request_links(latest));
+ return okb_task.save(req,array['edit'],p_preview);
+end $$;
+
+reset role;
+revoke create on schema okb_task, okb from okb_reader;
+-- Ends a claimed job: with p_error null, done, keeping p_result; with p_error, the reason it failed. A job that failed
+-- stays claimed until its claim's 10 minutes are up, then waits for anyone, and fails for good on its fifth attempt.
+-- Refused, and logged, for a job another person claimed, one whose claim is over 10 minutes old, or one in a scope where
+-- the person may no longer open and change files. The job keeps who ran it, when they claimed it and when it ended.
+create or replace function okb.okb_finish_job(p_job uuid, p_result jsonb default null, p_error text default null) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; j okb_private.job; code text;
+begin
+ a:=okb_private.current_actor();
+ if p_job is null then raise exception 'Name the job, as its claim gave it' using errcode='22023'; end if;
+ if p_result is not null and jsonb_typeof(p_result)<>'object' then raise exception 'A job''s result is a JSON object' using errcode='22023'; end if;
+ if pg_column_size(p_result)>65536 then raise exception 'A job''s result is 64 KB at most' using errcode='22023'; end if;
+ select * into j from okb_private.job where job_id=p_job for update;
+ select s.code into code from okb.scope s where s.scope_id=j.scope_id;
+ if j.job_id is null or j.state<>'claimed' or j.claimed_by is distinct from a.actor_id or not okb_private.job_claim_holds(j.claimed_at) then
+  return okb_private.log_refusal('okb_finish_job',
+   'Refused: this job is not claimed by you, or its claim is over 10 minutes old. Claim it again', code, null, null);
+ end if;
+ if not (code=any(okb_private.embedding_buckets())) then
+  return okb_private.log_refusal('okb_finish_job', 'Refused: you may no longer run jobs in the scope this job is in', code, null, null);
+ end if;
+ if p_error is null then
+  update okb_private.job set state='done', result=coalesce(p_result, '{}'::jsonb), error=null, finished_at=clock_timestamp()
+  where job_id=p_job returning * into j;
+  -- Data mapper's terms for an object with a name, an email address or a phone number start matching by themselves.
+  if j.kind='propose_terms' then perform okb_private.queue_match(j); end if;
+ else
+  update okb_private.job set result=p_result, error=left(p_error, 2000),
+   state=case when attempts>=5 then 'failed' else 'claimed' end, finished_at=case when attempts>=5 then clock_timestamp() end
+  where job_id=p_job returning * into j;
+ end if;
+ update okb_private.job_claim set ended_at=clock_timestamp(), outcome=case when p_error is null then 'done' else 'error' end,
+  error=left(p_error, 2000)
+ where claim_id=(select c.claim_id from okb_private.job_claim c where c.job_id=p_job and c.claimed_by=a.actor_id and c.ended_at is null
+  order by c.claimed_at desc limit 1);
+ return jsonb_build_object('job', okb_private.job_json(j));
+end $$;
+
+-- A ringfenced term's other names: those its record gives, and each name an earlier version of the record gave the
+-- term, so a term saved under a new name keeps its old one and the fields that name it follow the rename.
+create or replace function okb_private.term_names(p_record uuid, p_term text, p_given jsonb) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select coalesce(jsonb_agg(n order by n), '[]'::jsonb) from (
+  select distinct n from (
+   select v as n from jsonb_array_elements_text(case when jsonb_typeof(p_given)='array' then p_given else '[]'::jsonb end) v
+   union all
+   select x.payload->'graph'->'nodes'->0->'attributes'->>'term' from okb.record_version x where x.record_id=p_record) a
+  where nullif(btrim(n),'') is not null and lower(n)<>lower(coalesce(p_term,''))) b
+$$;
+revoke all on function okb_private.term_names(uuid,text,jsonb) from public, anon, authenticated;
+
+-- A term as the glossary or the scope p_scope holds it: {term, kind}, matched in any case, or null. A name no term has
+-- finds the term that holds it among its other names, such as a term renamed since.
+create or replace function okb_private.known_term(p_scope uuid, p_term text) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select coalesce(
+  (select jsonb_build_object('term', g.term, 'kind', g.kind) from okb.glossary_term g where lower(g.term)=lower(btrim(coalesce(p_term,''))) limit 1),
+  (select jsonb_build_object('term', e.nodes->0->'attributes'->>'term', 'kind', e.nodes->0->'attributes'->>'kind')
+   from okb_private.ringfenced_entries(p_scope) e
+   where e.src='okb_save_term' and lower(e.nodes->0->'attributes'->>'term')=lower(btrim(coalesce(p_term,''))) limit 1),
+  (select jsonb_build_object('term', g.term, 'kind', g.kind) from okb.glossary_term g
+   where exists (select 1 from unnest(g.other_names) o where lower(o)=lower(btrim(coalesce(p_term,'')))) order by g.term limit 1),
+  (select jsonb_build_object('term', e.nodes->0->'attributes'->>'term', 'kind', e.nodes->0->'attributes'->>'kind')
+   from okb_private.ringfenced_entries(p_scope) e
+   where e.src='okb_save_term' and exists (select 1 from jsonb_array_elements_text(okb_private.term_names(e.record_id,
+     e.nodes->0->'attributes'->>'term', e.nodes->0->'attributes'->'other_names')) o where lower(o)=lower(btrim(coalesce(p_term,''))))
+   order by e.nodes->0->'attributes'->>'term' limit 1))
+$$;
+
+-- A term as the glossary or the scope p_scope names it now: one renamed since keeps its old name among its other
+-- names, so a field that names the old one gives the new one. A term neither holds stays as it is.
+create or replace function okb_private.term_now(p_scope uuid, p_term text) returns text
+language sql stable security definer set search_path=pg_catalog as $$
+ select case when nullif(btrim(coalesce(p_term,'')),'') is null then p_term else coalesce(okb_private.known_term(p_scope, p_term)->>'term', p_term) end
+$$;
+
+revoke all on function okb_private.term_now(uuid,text) from public, anon, authenticated;
+
+-- The ringfenced entries the person reads, in okb_get_reference's shapes, each with its scope: {glossary, tables,
+-- columns, sources}.
+create or replace function okb_private.ringfenced_reference() returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ with mine as (select e.* from okb_private.ringfenced_entries() e where okb_private.can_read_record(e.record_id))
+ select jsonb_build_object(
+  'glossary', (select coalesce(jsonb_agg(jsonb_build_object('term', a->>'term', 'kind', a->>'kind', 'definition', a->>'definition',
+     'other_names', okb_private.term_names(m.record_id, a->>'term', a->'other_names'), 'from_class', a->>'from_class', 'to_class', a->>'to_class',
+     'record_id', m.record_id, 'version_id', m.version_id, 'scope', m.scope) order by lower(a->>'term')), '[]'::jsonb)
+   from mine m cross join lateral (select m.nodes->0->'attributes' a) x where m.src='okb_save_term'),
+  'tables', (select coalesce(jsonb_agg(jsonb_build_object('table', a->>'table', 'class', a->>'class', 'meaning', a->>'meaning',
+     'record_id', m.record_id, 'version_id', m.version_id, 'scope', m.scope) order by a->>'table'), '[]'::jsonb)
+   from mine m cross join lateral (select m.nodes->0->'attributes' a) x where m.src='okb_save_dictionary'),
+  'columns', (select coalesce(jsonb_agg(jsonb_build_object('table', m.nodes->0->'attributes'->>'table', 'column', n->'attributes'->>'column',
+     'type', n->'attributes'->>'type', 'required', n->'attributes'->'required', 'term', okb_private.term_now(m.scope_id, n->'attributes'->>'term'),
+     'meaning', n->'attributes'->>'meaning',
+     'scope', m.scope) order by m.nodes->0->'attributes'->>'table', n->'attributes'->>'column'), '[]'::jsonb)
+   from mine m cross join lateral jsonb_array_elements(m.nodes) n where m.src='okb_save_dictionary' and n->>'type'='column'),
+  'sources', (select coalesce(jsonb_agg(jsonb_build_object('table', m.nodes->0->'attributes'->>'table', 'column', n->'attributes'->>'column',
+     'system', n->'attributes'->>'system', 'field', n->'attributes'->>'field', 'scope', m.scope)
+     order by m.nodes->0->'attributes'->>'table', n->'attributes'->>'column'), '[]'::jsonb)
+   from mine m cross join lateral jsonb_array_elements(m.nodes) n where m.src='okb_save_dictionary' and n->>'type'='source'))
+$$;
+
+-- Saves one term or record kind in Data mapper's name in the systems_<name> scope of the propose_terms job p_job, for
+-- the person acting as Data mapper for it in this transaction. p_what is term or dictionary, and p_args holds what
+-- okb_map_term or okb_map_dictionary take. A class, term or system
+-- it names is one in the glossary or in that scope. Returns null for a job outside a systems_<name> scope, which saves
+-- in the reference scope as before.
+create or replace function okb_private.map_ringfenced(p_job uuid, p_what text, p_args jsonb) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare sid uuid; code text; t text; ttl text; payload jsonb; names jsonb; e jsonb; f jsonb; g jsonb; c jsonb; b jsonb; x jsonb; s jsonb;
+ nodes jsonb; col text; n int:=0; rid uuid; latest jsonb; req jsonb; kind text; raw text; given jsonb:='{}';
+begin
+ select j.scope_id, sc.code into sid, code from okb_private.job j join okb.scope sc on sc.scope_id=j.scope_id where j.job_id=p_job;
+ if code is null or code not like 'systems\_%' then return null; end if;
+ if not okb_private.acting_for_job() or not exists (select 1 from okb_private.acting_as w where w.backend_pid=pg_backend_pid()
+    and w.xact=txid_current_if_assigned() and w.job_id=p_job) then
+  raise exception 'Data mapper saves only for the person holding a live claim on a propose_terms job: claim it again' using errcode='42501';
+ end if;
+ if not exists (select 1 from okb.authorisation z where z.executor_actor_id=okb_private.data_mapper_id() and z.scope_id=sid
+   and z.mode='standing_permission' and 'edit'=any(z.allowed_actions) and 'model'=any(z.record_kinds) and okb_private.authority_live(z.authorisation_id)) then
+  raise exception 'Data mapper has no grant in %: an administrator gives it read, create and edit on model records there', code using errcode='42501';
+ end if;
+ if p_what='term' then
+  t:=btrim(coalesce(p_args->>'term','')); kind:=p_args->>'kind';
+  if length(t) not between 1 and 100 then raise exception 'A term is 1 to 100 characters' using errcode='22023'; end if;
+  if kind is null or kind not in ('term','class','relationship') then raise exception 'A term''s kind is term, class or relationship' using errcode='22023'; end if;
+  if length(btrim(coalesce(p_args->>'definition',''))) not between 1 and 1000 then raise exception 'A definition is 1 to 1000 characters' using errcode='22023'; end if;
+  select coalesce(jsonb_agg(distinct btrim(v)),'[]'::jsonb) into names
+  from jsonb_array_elements_text(case when jsonb_typeof(p_args->'other_names')='array' then p_args->'other_names' else '[]'::jsonb end) v
+  where btrim(v)<>'' and lower(btrim(v))<>lower(t);
+  if jsonb_array_length(names)>20 then raise exception 'A term has at most 20 other names' using errcode='22023'; end if;
+  if kind='relationship' then
+   f:=okb_private.known_term(sid, p_args->>'from_class'); g:=okb_private.known_term(sid, p_args->>'to_class');
+   if f->>'kind' is distinct from 'class' or g->>'kind' is distinct from 'class' then
+    raise exception 'A relationship''s ends are classes in the glossary or in %', code using errcode='23514';
+   end if;
+  end if;
+  ttl:='Glossary: '||t;
+  payload:=jsonb_build_object('model_kind','observed_current','source_version','okb_save_term','source_status','saved',
+   'description',btrim(p_args->>'definition'),'graph',jsonb_build_object('format_version',1,'nodes',jsonb_build_array(jsonb_build_object(
+    'id','term','type',kind,'label',t,'attributes',jsonb_build_object('term',t,'kind',kind,'definition',btrim(p_args->>'definition'),'other_names',names,
+     'from_class',f->>'term','to_class',g->>'term'))),'edges','[]'::jsonb));
+ elsif p_what='dictionary' then
+  t:=btrim(coalesce(p_args->>'table',''));
+  if t !~ '^[a-z][a-z0-9_]{0,62}$' then raise exception 'A record kind''s name is lower case letters, digits and underscores, starting with a letter' using errcode='22023'; end if;
+  if length(btrim(coalesce(p_args->>'meaning',''))) not between 1 and 1000 then raise exception 'A record kind''s meaning is 1 to 1000 characters' using errcode='22023'; end if;
+  c:=okb_private.known_term(sid, p_args->>'class');
+  if c->>'kind' is distinct from 'class' then
+   raise exception 'A record kind needs its class, and "%" is not a class in the glossary or in %',coalesce(btrim(p_args->>'class'),''),code using errcode='23514';
+  end if;
+  if jsonb_typeof(coalesce(p_args->'columns','[]'::jsonb))<>'array' or jsonb_array_length(coalesce(p_args->'columns','[]'::jsonb))>200 then
+   raise exception 'The fields are a list of at most 200' using errcode='22023';
+  end if;
+  nodes:=jsonb_build_array(jsonb_build_object('id','table','type','table','label',t,
+   'attributes',jsonb_build_object('table',t,'class',c->>'term','meaning',btrim(p_args->>'meaning'))));
+  for x in select value from jsonb_array_elements(coalesce(p_args->'columns','[]'::jsonb)) loop
+   -- A field's name is kept in snake case, such as html_link for htmlLink, with the name it was given as given_as.
+   raw:=btrim(coalesce(x->>'column',''));
+   col:=lower(btrim(regexp_replace(regexp_replace(regexp_replace(raw,'([A-Z]+)([A-Z][a-z])','\1_\2','g'),'([a-z0-9])([A-Z])','\1_\2','g'),'[^A-Za-z0-9]+','_','g'),'_'));
+   if col !~ '^[a-z][a-z0-9_]{0,62}$' then raise exception 'A field''s name is letters, digits and underscores, starting with a letter: "%"',raw using errcode='22023'; end if;
+   if given ? col then
+    if given->>col<>raw then raise exception 'The fields "%" and "%" are both % in the dictionary: give one of them another name',given->>col,raw,col using errcode='22023'; end if;
+    raise exception 'The field % is given twice',col using errcode='22023';
+   end if;
+   given:=given||jsonb_build_object(col,raw);
+   if length(btrim(coalesce(x->>'type',''))) not between 1 and 40 then raise exception 'The field % has a type of 1 to 40 characters',col using errcode='22023'; end if;
+   if jsonb_typeof(x->'required') is distinct from 'boolean' then raise exception 'The field % says whether it is required, true or false',col using errcode='22023'; end if;
+   if length(btrim(coalesce(x->>'meaning',''))) not between 1 and 1000 then raise exception 'The field % has a meaning of 1 to 1000 characters',col using errcode='22023'; end if;
+   e:=case when coalesce(btrim(x->>'term'),'')<>'' then okb_private.known_term(sid, x->>'term') end;
+   if coalesce(btrim(x->>'term'),'')<>'' and e is null then
+    raise exception 'The field % holds "%", which is not in the glossary or in %',col,btrim(x->>'term'),code using errcode='23514';
+   end if;
+   nodes:=nodes||jsonb_build_array(jsonb_build_object('id','column:'||col,'type','column','label',col,'attributes',jsonb_build_object(
+    'column',col,'type',btrim(x->>'type'),'required',x->'required','term',e->>'term','meaning',btrim(x->>'meaning'))
+    ||case when raw<>col then jsonb_build_object('given_as',raw) else '{}'::jsonb end));
+   for s in select value from jsonb_array_elements(case when jsonb_typeof(x->'sources')='array' then x->'sources' else '[]'::jsonb end) loop
+    e:=okb_private.known_term(sid, s->>'system');
+    if e is null then raise exception 'The field % comes from "%", which is not in the glossary or in %',col,coalesce(btrim(s->>'system'),''),code using errcode='23514'; end if;
+    if length(btrim(coalesce(s->>'field',''))) not between 1 and 200 then raise exception 'The field % names its field in % in 1 to 200 characters',col,e->>'term' using errcode='22023'; end if;
+    n:=n+1;
+    nodes:=nodes||jsonb_build_array(jsonb_build_object('id','source:'||n,'type','source','label',btrim(s->>'field'),'attributes',jsonb_build_object(
+     'column',col,'system',e->>'term','field',btrim(s->>'field'))));
+   end loop;
+  end loop;
+  ttl:='Data dictionary: '||t;
+  payload:=jsonb_build_object('model_kind','observed_current','source_version','okb_save_dictionary','source_status','saved',
+   'description',btrim(p_args->>'meaning'),'graph',jsonb_build_object('format_version',1,'nodes',nodes,'edges','[]'::jsonb));
+ else
+  raise exception 'Data mapper saves a term or a dictionary entry' using errcode='22023';
+ end if;
+ select e2.record_id into rid from okb_private.ringfenced_entries(sid) e2 where lower(e2.title)=lower(ttl) order by e2.record_id limit 1;
+ if rid is null then
+  req:=jsonb_build_object('request_id',gen_random_uuid(),'record_id',gen_random_uuid(),'scope_id',sid,'kind','model',
+   'expected_previous_version_id',null,'title',ttl,'reason',p_args->>'reason','payload',payload,'links','[]'::jsonb);
+  return okb_task.save(req,array['create'],false);
+ end if;
+ latest:=okb_task.latest(rid);
+ req:=jsonb_build_object('request_id',gen_random_uuid(),'record_id',rid,'scope_id',sid,'kind','model',
+  'expected_previous_version_id',latest->'version'->'version_id','title',ttl,'reason',p_args->>'reason','payload',payload,
+  'links',okb_task.request_links(latest));
+ return okb_task.save(req,array['edit'],false);
+end $$;
+
+-- Whether the person may read a source's copies, and where they are: its bucket and folder, its objects, and the date
+-- of its last copy. A person who may not read its scope is refused, and the refusal logged, before any file is opened.
+create or replace function okb.okb_query_scope(p_source text) returns jsonb
+language plpgsql security definer set search_path=pg_catalog as $$
+declare s jsonb;
+begin
+ perform okb_private.read_actor();
+ s:=okb_private.source_of(p_source);
+ if s is null or not ((s->>'scope')=any(array(select okb_storage.usable_buckets('read')))) then
+  return okb_private.log_refusal('okb_query_scope', 'Refused: no source by that name is in a scope you may read', s->>'scope', 'model', null);
+ end if;
+ return okb_private.source_json(s->>'source', s->>'scope', (s->>'record_id')::uuid, s->'detail');
+end $$;
+
+-- The fields of one record kind of the data dictionary, as the reference scope or the systems_<name> scope p_scope
+-- holds it: each field's name, its term as the glossary names it now, and its name in the source: the one its sources
+-- give, or else the name it was given as, when it was kept in snake case.
+create or replace function okb_private.dictionary_fields(p_scope uuid, p_table text)
+ returns table(column_name text, term text, field text)
+language sql stable security definer set search_path=pg_catalog as $$
+ select c.column_name, okb_private.term_now(p_scope, c.term), coalesce(
+  (select d.field from okb.dictionary_source d where d.table_name=c.table_name and d.column_name=c.column_name order by d.system limit 1),
+  (select n->'attributes'->>'given_as' from okb.record_version v cross join lateral jsonb_array_elements(v.payload->'graph'->'nodes') n
+   where v.version_id=c.version_id and n->>'id'='column:'||c.column_name))
+ from okb.dictionary_column c where c.table_name=p_table
+ union all
+ select n->'attributes'->>'column', okb_private.term_now(p_scope, n->'attributes'->>'term'), coalesce(
+  (select x->'attributes'->>'field' from jsonb_array_elements(e.nodes) x
+   where x->>'type'='source' and x->'attributes'->>'column'=n->'attributes'->>'column' order by x->'attributes'->>'system' limit 1),
+  n->'attributes'->>'given_as')
+ from okb_private.ringfenced_entries(p_scope) e cross join lateral jsonb_array_elements(e.nodes) n
+ where e.src='okb_save_dictionary' and e.nodes->0->'attributes'->>'table'=p_table and n->>'type'='column'
+$$;
+
+-- The objects a match job in the scope p_scope compares, from the sources in that scope alone, so a job names no object
+-- or field of a scope its claimants may not read: each object whose record kind in the data dictionary, named
+-- <source>_<object>, has a field for a name, an email address or a phone number. A name two sources share stands for
+-- neither. Each is {source, object, key, fields}, fields giving each of those fields' names in the source.
+create or replace function okb_private.match_objects(p_scope uuid) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select coalesce(jsonb_agg(jsonb_build_object('source', x.source, 'object', x.object, 'key', x.key, 'fields', x.fields) order by x.source, x.object), '[]'::jsonb)
+ from (
+  select s.source, o->>'name' as object, o->>'key' as key,
+   (select jsonb_object_agg(r.role, r.field) from (
+     select distinct on (v.role) v.role, coalesce(f.field, f.column_name) as field
+     from okb_private.dictionary_fields(s.scope_id,
+       lower(btrim(regexp_replace(regexp_replace(regexp_replace(s.source||'_'||(o->>'name'),'([A-Z]+)([A-Z][a-z])','\1_\2','g'),'([a-z0-9])([A-Z])','\1_\2','g'),'[^A-Za-z0-9]+','_','g'),'_'))) f
+     cross join lateral (select case
+       when lower(coalesce(f.term,'')||' '||f.column_name) ~ '(^|[^a-z])e[-_ ]?mail' then 'email'
+       when lower(coalesce(f.term,'')||' '||f.column_name) ~ '(^|[^a-z])(phone|mobile|telephone)([^a-z]|$)' then 'phone'
+       when lower(f.column_name) ~ '^(full_|display_|contact_|customer_|supplier_|person_)?name$'
+         or lower(coalesce(f.term,'')) ~ '^(full |display |contact |customer |supplier |person )?name$' then 'name' end as role) v
+     where v.role is not null order by v.role, f.column_name) r) as fields
+  from okb_private.sources() s
+  cross join lateral jsonb_array_elements(case when jsonb_typeof(s.detail->'objects')='array' then s.detail->'objects' else '[]'::jsonb end) o
+  where s.scope_id=p_scope and coalesce(o->>'name','')<>'' and coalesce(o->>'key','')<>''
+   and okb_private.source_of(s.source) is not null) x
+ where x.fields is not null
+$$;
+
+-- Queues a match job by itself when Data mapper finishes the terms of an object the match job compares, so long as
+-- there is another object in the same scope to compare it with. A match across scopes is queued by a person. One match
+-- job queued this way waits at a time in a scope: a later one takes the waiting job's place, with the objects as they
+-- are now. While one runs, it compares the objects as they were when it was queued, so another waits after it.
+create or replace function okb_private.queue_match(j okb_private.job) returns uuid
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare objs jsonb:=okb_private.match_objects(j.scope_id); code text; id uuid; p jsonb;
+begin
+ if jsonb_array_length(objs)<2 or not exists (select 1 from jsonb_array_elements(objs) o where o->>'source'=j.payload->>'source'
+   and (j.payload->>'object' is null or o->>'object'=j.payload->>'object')) then
+  return null;
+ end if;
+ select s.code into code from okb.scope s where s.scope_id=j.scope_id;
+ p:=jsonb_build_object('source', j.payload->>'source', 'objects', objs, 'after', j.job_id);
+ select x.job_id into id from okb_private.job x where x.dedupe_key in ('match:'||code, 'match:'||code||':next') and x.state='waiting'
+ order by x.created_at limit 1 for update;
+ if id is not null then
+  update okb_private.job set payload=p where job_id=id;
+  return id;
+ end if;
+ return okb_private.enqueue_job('device', 'match', code, p, 6, case when exists (select 1 from okb_private.job x
+  where x.dedupe_key='match:'||code and x.state='claimed') then 'match:'||code||':next' else 'match:'||code end);
+end $$;
+
+revoke all on function okb_private.dictionary_fields(uuid,text), okb_private.match_objects(uuid), okb_private.queue_match(okb_private.job)
+ from public, anon, authenticated;
+
+-- The label Data mapper gave a source key: from its latest row, ended or not, or else from the latest match_judge or
+-- review job that names it. Null when neither gives one.
+create or replace function okb_private.key_label(k jsonb) returns text
+language sql stable security definer set search_path=pg_catalog as $$
+ select coalesce(
+  (select m.label from okb_private.same_as m where m.source=k->>'source' and m.object=k->>'object' and m.key=k->>'key' and m.label is not null
+   order by m.saved_at desc limit 1),
+  (select nullif(btrim(p->v.side->>'label'),'') from okb_private.job j
+   cross join lateral jsonb_array_elements(case when jsonb_typeof(j.payload->(case j.kind when 'review' then 'items' else 'pairs' end))='array'
+    then j.payload->(case j.kind when 'review' then 'items' else 'pairs' end) else '[]'::jsonb end) p
+   cross join (values ('a'), ('b')) v(side)
+   where j.kind in ('match_judge','review') and jsonb_typeof(p->v.side)='object' and lower(btrim(p->v.side->>'source'))=k->>'source'
+    and btrim(p->v.side->>'object')=k->>'object' and p->v.side->>'key'=k->>'key' and nullif(btrim(p->v.side->>'label'),'') is not null
+   order by j.created_at desc limit 1))
+$$;
+
+-- Puts the key k in the entity p_entity: ends its live row, if it has one, and adds a row for it in p_entity, saved by
+-- p_by, confirmed by p_confirmed, with the confidence and the reason. A key already in the entity is left as it is
+-- unless p_replace. Returns whether it added a row.
+create or replace function okb_private.join_entity(k jsonb, p_entity uuid, p_confidence numeric, p_reason jsonb, p_by uuid,
+ p_confirmed uuid, p_replace boolean default false) returns boolean
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare r okb_private.same_as; s jsonb;
+begin
+ s:=okb_private.source_of(k->>'source');
+ if s is null then raise exception 'No source is named %', k->>'source' using errcode='22023'; end if;
+ r:=okb_private.same_as_row(k);
+ if r.same_as_id is not null and r.entity_id=p_entity and not p_replace then return false; end if;
+ if r.same_as_id is not null then
+  update okb_private.same_as set ended_at=clock_timestamp(), ended_by=p_by where same_as_id=r.same_as_id;
+ end if;
+ insert into okb_private.same_as(scope_id, source, object, key, entity_id, label, match_values, confidence, reason, saved_by, confirmed_by)
+ values ((s->>'scope_id')::uuid, k->>'source', k->>'object', k->>'key', p_entity, coalesce(nullif(btrim(k->>'label'),''), r.label, okb_private.key_label(k)),
+  coalesce(nullif(array(select lower(btrim(v)) from jsonb_array_elements_text(case when jsonb_typeof(k->'values')='array' then k->'values' else '[]'::jsonb end) v
+   where btrim(v)<>'' limit 20), '{}'), r.match_values, '{}'), p_confidence, p_reason, p_by, p_confirmed);
+ return true;
+end $$;
+
+-- A person's "Not the same" or "Same as…", in their name. p_same false splits the two keys: the pair is banned from
+-- matching again, and b leaves a's entity for one of its own. p_same true lifts any ban on the pair and puts b in a's
+-- entity. Each keeps the earlier rows. The person must be able to change files in both sources' scopes.
+create or replace function okb.okb_confirm_match(p_a jsonb, p_b jsonb, p_same boolean, p_reason text) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; ka jsonb; kb jsonb; ra okb_private.same_as; rb okb_private.same_as; mine text[]; lo jsonb; hi jsonb; e uuid;
+ why jsonb;
+begin
+ a:=okb_private.current_actor();
+ if p_same is null then raise exception 'Say whether the two are the same' using errcode='22023'; end if;
+ if length(btrim(coalesce(p_reason,''))) not between 1 and 2000 then raise exception 'Give the reason, in 1 to 2000 characters' using errcode='22023'; end if;
+ ka:=okb_private.source_key(p_a); kb:=okb_private.source_key(p_b);
+ if ka=kb then raise exception 'Name two different records' using errcode='22023'; end if;
+ mine:=okb_private.embedding_buckets();
+ if not coalesce((okb_private.source_of(ka->>'source')->>'scope')=any(mine), false)
+    or not coalesce((okb_private.source_of(kb->>'source')->>'scope')=any(mine), false) then
+  return okb_private.log_refusal('okb_confirm_match', 'Refused: you may change matches only between sources in scopes where you may change files', null, null, null);
+ end if;
+ if (ka->>'source', ka->>'object', ka->>'key') < (kb->>'source', kb->>'object', kb->>'key') then lo:=ka; hi:=kb; else lo:=kb; hi:=ka; end if;
+ ra:=okb_private.same_as_row(ka); rb:=okb_private.same_as_row(kb);
+ why:=jsonb_build_object('rule', case when p_same then 'person' else 'split' end, 'by', a.display_name, 'text', btrim(p_reason));
+ if p_same then
+  update okb_private.not_same set lifted_at=clock_timestamp(), lifted_by=a.actor_id
+  where lifted_at is null and (a_source, a_object, a_key, b_source, b_object, b_key)=(lo->>'source', lo->>'object', lo->>'key', hi->>'source', hi->>'object', hi->>'key');
+  e:=coalesce(ra.entity_id, rb.entity_id, gen_random_uuid());
+  -- A key that carries a split, left on its own before, takes the person's reason too.
+  if ra.same_as_id is null or ra.reason->>'rule'='split' then perform okb_private.join_entity(ka, e, 1, why, a.actor_id, a.actor_id, true); end if;
+  perform okb_private.join_entity(kb, e, 1, why, a.actor_id, a.actor_id, true);
+ else
+  insert into okb_private.not_same(a_source, a_object, a_key, b_source, b_object, b_key, split_by, reason)
+  values (lo->>'source', lo->>'object', lo->>'key', hi->>'source', hi->>'object', hi->>'key', a.actor_id, btrim(p_reason))
+  on conflict (a_source, a_object, a_key, b_source, b_object, b_key) where lifted_at is null do nothing;
+  if ra.same_as_id is not null and rb.same_as_id is not null and ra.entity_id=rb.entity_id then
+   perform okb_private.join_entity(kb, gen_random_uuid(), 1, why, a.actor_id, a.actor_id, true);
+   -- A key left on its own in the entity keeps no match reason: it carries the split instead.
+   if (select count(*) from okb_private.same_as r where r.entity_id=ra.entity_id and r.ended_at is null)=1 then
+    select r.* into rb from okb_private.same_as r where r.entity_id=ra.entity_id and r.ended_at is null;
+    perform okb_private.join_entity(jsonb_build_object('source', rb.source, 'object', rb.object, 'key', rb.key), ra.entity_id, 1, why, a.actor_id, a.actor_id, true);
+   end if;
+  end if;
+ end if;
+ return jsonb_build_object('same', p_same, 'a', okb_private.same_as_json(okb_private.same_as_row(ka)),
+  'b', okb_private.same_as_json(okb_private.same_as_row(kb)));
+end $$;
+
+-- Ends the live matches of one source's keys in one scope, kept as ended rows. A key each ending leaves alone in its
+-- entity keeps no match reason: it carries the ending instead, as a key a split leaves alone carries the split.
+create or replace function okb_private.end_matches_of(p_scope uuid, p_source text, p_by uuid) returns integer
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare n integer; ents uuid[]; r okb_private.same_as;
+begin
+ with ended as (update okb_private.same_as m set ended_at=clock_timestamp(), ended_by=p_by
+  where m.scope_id=p_scope and m.source=p_source and m.ended_at is null returning m.entity_id)
+ select count(*), array_agg(distinct entity_id) into n, ents from ended;
+ for r in select x.* from okb_private.same_as x where x.entity_id=any(coalesce(ents, '{}')) and x.ended_at is null
+   and (select count(*) from okb_private.same_as y where y.entity_id=x.entity_id and y.ended_at is null)=1 loop
+  update okb_private.same_as set ended_at=clock_timestamp(), ended_by=p_by where same_as_id=r.same_as_id;
+  insert into okb_private.same_as(scope_id, source, object, key, entity_id, label, match_values, confidence, reason, saved_by, confirmed_by)
+  values (r.scope_id, r.source, r.object, r.key, r.entity_id, r.label, r.match_values, 1,
+   jsonb_build_object('rule', 'ended', 'source', p_source), coalesce(p_by, r.saved_by), r.confirmed_by);
+ end loop;
+ return n;
+end $$;
+
+-- A source record deleted ends the matches of its keys, whether or not a source of that name is left, so a later source
+-- with the name never takes them over.
+create or replace function okb_private.end_source_matches() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+declare who uuid; name text;
+begin
+ if old.deleted_at is not null or new.deleted_at is null or new.kind<>'model' then return null; end if;
+ select coalesce(nullif(lower(btrim(v.payload->'properties'->>'name')),''), lower(btrim(substr(v.title, 9)))) into name
+ from okb.record_version v where v.record_id=new.record_id order by v.change_no desc limit 1;
+ if name is null or not exists (select 1 from okb.record_version v where v.record_id=new.record_id and v.title like 'Source: %') then return null; end if;
+ begin who:=(okb_private.current_actor()).actor_id; exception when others then who:=null; end;
+ perform okb_private.end_matches_of(new.scope_id, name, who);
+ return null;
+end $$;
+
+-- A deletion empties a record's versions before it marks the record deleted, so the source's name is read from its
+-- latest version as that is emptied.
+create or replace function okb_private.end_source_matches_emptied() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+declare who uuid; sid uuid;
+begin
+ if old.title not like 'Source: %' or new.title=old.title
+    or old.change_no<>(select max(v.change_no) from okb.record_version v where v.record_id=old.record_id) then return null; end if;
+ select r.scope_id into sid from okb.record r join okb.scope s on s.scope_id=r.scope_id
+ where r.record_id=old.record_id and r.kind='model' and (s.code='systems' or s.code like 'systems\_%');
+ if sid is null then return null; end if;
+ begin who:=(okb_private.current_actor()).actor_id; exception when others then who:=null; end;
+ perform okb_private.end_matches_of(sid, coalesce(nullif(lower(btrim(old.payload->'properties'->>'name')),''), lower(btrim(substr(old.title, 9)))), who);
+ return null;
+end $$;
+
+revoke all on function okb_private.key_label(jsonb), okb_private.end_source_matches(), okb_private.end_matches_of(uuid,text,uuid), okb_private.end_source_matches_emptied() from public, anon, authenticated;
+
+-- Once: the matches of each source no longer there are ended, as a deletion now ends them. A source in a scope that is
+-- switched off is still there, so its matches stay.
+select okb_private.end_matches_of(m.scope_id, m.source, null)
+from (select distinct scope_id, source from okb_private.same_as where ended_at is null) m
+where not exists (select 1 from okb.record r
+ cross join lateral (select v.title, v.payload from okb.record_version v where v.record_id=r.record_id order by v.change_no desc limit 1) l
+ where r.scope_id=m.scope_id and r.kind='model' and r.deleted_at is null and l.title like 'Source: %'
+  and coalesce(nullif(lower(btrim(l.payload->'properties'->>'name')),''), lower(btrim(substr(l.title, 9))))=m.source);
+grant execute on function okb_private.end_source_matches(), okb_private.end_source_matches_emptied() to okb_owner;
+set role okb_owner;
+create or replace trigger source_matches_deleted after update of deleted_at on okb.record
+ for each row execute function okb_private.end_source_matches();
+create or replace trigger source_matches_emptied after update of title on okb.record_version
+ for each row execute function okb_private.end_source_matches_emptied();
+reset role;
+
+-- Everything OKB holds about one entity, within the person's grants: its keys, each with its source, confidence and
+-- reason, and the latest version of each record the person reads whose properties.source_keys name one of them.
+create or replace function okb.okb_get_entity(p_entity uuid) returns jsonb
+language plpgsql security definer set search_path=pg_catalog as $$
+declare keys jsonb; names jsonb;
+begin
+ perform okb_private.read_actor();
+ if p_entity is null then raise exception 'Name the entity' using errcode='22023'; end if;
+ keys:=okb_private.entity_keys(p_entity);
+ if jsonb_array_length(keys)=0 then
+  return okb_private.log_refusal('okb_get_entity', 'Refused: no entity by that id is in a scope you may read', null, null, null);
+ end if;
+ select coalesce(jsonb_agg(k->>'source'||'/'||(k->>'object')||'/'||(k->>'key')), '[]'::jsonb) into names from jsonb_array_elements(keys) k;
+ return jsonb_build_object('entity', p_entity, 'keys', keys,
+  'sources', (select coalesce(jsonb_agg(distinct okb_private.source_json(s.source, s.scope, s.record_id, s.detail)), '[]'::jsonb)
+   from okb_private.sources() s where s.source in (select k->>'source' from jsonb_array_elements(keys) k)
+    and s.scope=any(array(select okb_storage.usable_buckets('read')))),
+  'records', coalesce((select jsonb_agg(jsonb_build_object('record_id', v.record_id, 'title', v.title, 'kind', r.kind,
+    'scope_name', okb_private.scope_name(r.scope_id), 'recorded_at', v.recorded_at) order by v.recorded_at desc)
+   from okb.record_version v join okb.record r on r.record_id=v.record_id
+   where v.payload->'properties' ? 'source_keys' and (v.payload->'properties'->'source_keys') ?| array(select jsonb_array_elements_text(names))
+    and r.deleted_at is null and v.change_no=(select max(x.change_no) from okb.record_version x where x.record_id=v.record_id)
+    and okb_private.can_read_record(r.record_id)), '[]'::jsonb));
+end $$;
+
+-- What Data mapper saved in its latest runs, from the result of each propose_terms job done in the last 30 days in the
+-- scopes the person reads, and how many items wait for a person, by kind, in the review jobs that wait. matched is when
+-- matching last ran, with how many pairs it joined, and match_waiting whether a match job waits for a computer.
+create or replace function okb.okb_source_report() returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare readable text[];
+begin
+ perform okb_private.read_actor();
+ readable:=array(select okb_storage.usable_buckets('read'));
+ return jsonb_build_object(
+  'runs', coalesce((select jsonb_agg(x.r order by x.at desc) from (select j.finished_at at, (j.result->'report')||jsonb_build_object('finished_at', j.finished_at) r
+   from okb_private.job j join okb.scope s on s.scope_id=j.scope_id
+   where j.kind='propose_terms' and j.state='done' and j.result ? 'report' and j.finished_at>clock_timestamp()-interval '30 days' and s.code=any(readable)
+   order by j.finished_at desc limit 5) x), '[]'::jsonb),
+  'waiting', coalesce((select jsonb_object_agg(k, n) from (select coalesce(i->>'kind','item') k, count(*) n
+   from okb_private.job j join okb.scope s on s.scope_id=j.scope_id
+   cross join lateral jsonb_array_elements(case when jsonb_typeof(j.payload->'items')='array' then j.payload->'items' else '[]'::jsonb end) i
+   where j.kind='review' and j.state in ('waiting','claimed') and s.code=any(readable) group by 1) w), '{}'::jsonb),
+  'matched', (select jsonb_build_object('finished_at', j.finished_at, 'saved', coalesce((j.result->>'saved')::numeric, 0))
+   from okb_private.job j join okb.scope s on s.scope_id=j.scope_id
+   where j.kind='match' and j.state='done' and s.code=any(readable) order by j.finished_at desc limit 1),
+  'match_waiting', exists (select 1 from okb_private.job j join okb.scope s on s.scope_id=j.scope_id
+   where j.kind='match' and j.state in ('waiting','claimed') and s.code=any(readable)));
+end $$;
+
+-- ===================================================================
+-- 8ap. Keeping a firm's systems current. Upgrade 0030-keep-current.
+-- ===================================================================
+
+-- Each source an alert said changed, and when, and when the change was last marked fetched. An alert keeps nothing
+-- else: not its body, not who sent it.
+create table if not exists okb_private.source_change (
+ source text primary key check (source ~ '^[a-z][a-z0-9_]{0,62}$'),
+ changed_at timestamptz not null,
+ cleared_at timestamptz
+);
+revoke all on okb_private.source_change from public, anon, authenticated;
+
+-- Each source that sends alerts, the kind of signature its alerts carry, and its signing secret's id in the Vault, where
+-- the secret is kept as source_alert_<source>.
+create table if not exists okb_private.source_alert (
+ source text primary key check (source ~ '^[a-z][a-z0-9_]{0,62}$'),
+ kind text not null check (kind in ('github','linear','fireflies')),
+ secret_id uuid not null,
+ changed_by uuid not null references okb.actor(actor_id),
+ changed_at timestamptz not null default clock_timestamp()
+);
+revoke all on okb_private.source_alert from public, anon, authenticated;
+
+-- Each calendar feed kept on the sources card: its label, the source its events are copied to, the scope that source
+-- was saved in, and its address's id in the Vault, where the address is kept as calendar_feed_<label>. The rest is
+-- what the last fetch learned: the feed's ETag and Last-Modified, which the next fetch sends back, the SHA-256 of its
+-- body, and when it was checked and copied, how many events it held, and what went wrong, never the address.
+create table if not exists okb_private.calendar_feed (
+ label text primary key check (label ~ '^[a-z][a-z0-9_]{0,39}$'),
+ source text not null unique check (source='calendar_'||label),
+ scope text not null check (scope ~ '^systems(_[a-z0-9_]{1,55})?$'),
+ secret_id uuid not null,
+ etag text check (length(etag)<=1000),
+ last_modified text check (length(last_modified)<=100),
+ sha256 text check (sha256 ~ '^[0-9a-f]{64}$'),
+ last_checked timestamptz,
+ last_copy timestamptz,
+ events integer,
+ last_error text check (length(last_error)<=500),
+ changed_by uuid not null references okb.actor(actor_id),
+ changed_at timestamptz not null default clock_timestamp()
+);
+revoke all on okb_private.calendar_feed from public, anon, authenticated;
+
+-- The sources an alert said changed since their last fetch, in the scopes the person reads, the oldest change first.
+-- A source with no record in such a scope is left out.
+create or replace function okb.okb_changed_sources() returns table(source text, changed_at timestamptz)
+language plpgsql stable security definer set search_path=pg_catalog as $$
+#variable_conflict use_column
+declare readable text[];
+begin
+ perform okb_private.read_actor();
+ readable:=array(select okb_storage.usable_buckets('read'));
+ return query select c.source, c.changed_at from okb_private.source_change c
+  where c.changed_at>coalesce(c.cleared_at,'-infinity'::timestamptz)
+   and exists (select 1 from okb_private.sources() s where s.source=c.source and s.scope=any(readable))
+  order by c.changed_at, c.source;
+end $$;
+
+-- Marks a source's change fetched, once what changed is saved, up to p_seen: the changed_at okb_changed_sources gave
+-- when the fetch began, to the millisecond, as a client gives it. An alert that arrived after that lists the source again. Only a person who may change
+-- files in the source's scope marks one; a refusal is logged.
+drop function if exists okb.okb_clear_change(text);
+create or replace function okb.okb_clear_change(p_source text, p_seen timestamptz default null) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare s jsonb; c okb_private.source_change;
+begin
+ perform okb_private.current_actor();
+ s:=okb_private.source_of(p_source);
+ if s is null or not ((s->>'scope')=any(array(select okb_storage.usable_buckets('edit')))) then
+  return okb_private.log_refusal('okb_clear_change', 'Refused: no source by that name is in a scope where you may change files', s->>'scope', 'model', null);
+ end if;
+ update okb_private.source_change set cleared_at=greatest(coalesce(cleared_at,'-infinity'::timestamptz), least(coalesce(p_seen + interval '1 millisecond', now()), now()))
+  where source=s->>'source' returning * into c;
+ return jsonb_build_object('source', s->>'source', 'cleared', c.source is not null, 'changed_at', c.changed_at, 'cleared_at', c.cleared_at);
+end $$;
+revoke all on function okb.okb_changed_sources(), okb.okb_clear_change(text,timestamptz) from public, anon;
+grant execute on function okb.okb_changed_sources(), okb.okb_clear_change(text,timestamptz) to authenticated;
+
+-- What the sources card shows an administrator: each mailbox and whether it is kept current, each calendar feed and each
+-- source that sends alerts, with where its last check got to. Never an address, a secret or a password.
+create or replace function okb.okb_list_watched() returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare a okb.actor;
+begin
+ a:=okb_private.read_actor();
+ if a.actor_kind is distinct from 'human' or a.authority_class is distinct from 'administrator' then
+  raise exception 'Only an administrator lists what OKB keeps current' using errcode='42501';
+ end if;
+ return jsonb_build_object(
+  'mailboxes', coalesce((select jsonb_agg(jsonb_build_object('name', m.name, 'source', 'mail_'||replace(m.name,'-','_'), 'watch', m.watch,
+    'last_checked', w.last_checked, 'last_copy', w.last_copy, 'copied', coalesce(w.copied,0), 'last_error', w.last_error) order by m.name)
+   from okb_private.mailbox m left join okb_private.mailbox_watch w on w.name=m.name), '[]'::jsonb),
+  'feeds', coalesce((select jsonb_agg(jsonb_build_object('label', f.label, 'source', f.source, 'scope', f.scope, 'last_checked', f.last_checked,
+    'last_copy', f.last_copy, 'events', f.events, 'last_error', f.last_error) order by f.label) from okb_private.calendar_feed f), '[]'::jsonb),
+  'alerts', coalesce((select jsonb_agg(jsonb_build_object('source', x.source, 'kind', x.kind, 'changed_at', x.changed_at,
+    'last_alert', (select c.changed_at from okb_private.source_change c where c.source=x.source)) order by x.source)
+   from okb_private.source_alert x), '[]'::jsonb));
+end $$;
+revoke all on function okb.okb_list_watched() from public, anon;
+grant execute on function okb.okb_list_watched() to authenticated;
+
+-- ---- The hosted functions' side, run with their own database login. Nobody signed in calls these. ----
+
+-- Whether an actor is an administrator who is a person and may act now.
+create or replace function okb_private.watch_administrator(p_actor uuid) returns boolean
+language sql stable security definer set search_path=pg_catalog as $$
+ select exists (select 1 from okb.actor a join okb.actor h on h.actor_id=a.accountable_human_id
+  where a.actor_id=p_actor and a.enabled and a.authority_class='administrator' and a.actor_kind='human' and h.enabled)
+$$;
+
+-- Keeps one secret in the Vault by its name, adding it or changing its value, and gives its id.
+create or replace function okb_private.keep_watch_secret(p_name text, p_value text, p_description text) returns uuid
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare id uuid;
+begin
+ perform pg_advisory_xact_lock(hashtextextended(p_name, 19483));
+ select s.id into id from vault.secrets s where s.name=p_name;
+ if id is null then id:=vault.create_secret(p_value, p_name, p_description);
+ else perform vault.update_secret(id, p_value); end if;
+ return id;
+end $$;
+
+-- Keeps a calendar feed's address in the Vault, for an administrator, with the source its events go to and that
+-- source's scope: a systems scope OKB holds, and the one the source calendar_<label> is in when it has a record.
+-- Refused otherwise. A new address forgets what the last fetch learned, so the next fetch copies the feed whole.
+create or replace function okb_private.keep_calendar_feed(p_label text, p_address text, p_scope text, p_by uuid) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare l text:=lower(btrim(coalesce(p_label,''))); id uuid;
+begin
+ if not okb_private.watch_administrator(p_by) then raise exception 'Only an administrator keeps a calendar feed' using errcode='42501'; end if;
+ if l !~ '^[a-z][a-z0-9_]{0,39}$' then
+  raise exception 'A feed''s label is lowercase letters, digits and _, at most 40, starting with a letter' using errcode='22023';
+ end if;
+ if coalesce(p_address,'') !~ '^https://[^[:space:]]+$' or length(p_address)>2000 then
+  raise exception 'A calendar''s address starts with https://' using errcode='22023';
+ end if;
+ -- The feed's copies go to a systems scope OKB holds, and to the scope its source calendar_<label> is already in, if any.
+ if not exists (select 1 from okb.scope s where s.code=p_scope and s.enabled and (s.code='systems' or s.code like 'systems\_%')) then
+  raise exception 'A feed''s copies go to the systems scope or a systems_<name> scope OKB holds, and none has the code %', p_scope using errcode='22023';
+ end if;
+ if exists (select 1 from okb_private.sources() x where x.source='calendar_'||l and x.scope<>p_scope) then
+  raise exception 'The source calendar_% is in another scope: keep its feed in that scope', l using errcode='22023';
+ end if;
+ id:=okb_private.keep_watch_secret('calendar_feed_'||l, p_address, 'The private address of the calendar feed '||l||', kept from the sources card');
+ insert into okb_private.calendar_feed(label, source, scope, secret_id, changed_by) values (l, 'calendar_'||l, p_scope, id, p_by)
+ on conflict (label) do update set scope=excluded.scope, secret_id=excluded.secret_id, etag=null, last_modified=null, sha256=null,
+  last_error=null, changed_by=excluded.changed_by, changed_at=clock_timestamp();
+ return jsonb_build_object('label', l, 'source', 'calendar_'||l, 'scope', p_scope);
+end $$;
+
+-- Removes a calendar feed and its address, for an administrator. Its copies stay. True when there was one.
+create or replace function okb_private.drop_calendar_feed(p_label text, p_by uuid) returns boolean
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare l text:=lower(btrim(coalesce(p_label,''))); gone boolean;
+begin
+ if not okb_private.watch_administrator(p_by) then raise exception 'Only an administrator removes a calendar feed' using errcode='42501'; end if;
+ delete from okb_private.calendar_feed where label=l;
+ gone:=found;
+ delete from vault.secrets where name='calendar_feed_'||l;
+ return gone;
+end $$;
+
+-- Keeps a source's signing secret in the Vault, for an administrator, with the kind of signature its alerts carry.
+create or replace function okb_private.keep_alert_secret(p_source text, p_kind text, p_secret text, p_by uuid) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare s text:=lower(btrim(coalesce(p_source,''))); id uuid;
+begin
+ if not okb_private.watch_administrator(p_by) then raise exception 'Only an administrator keeps a signing secret' using errcode='42501'; end if;
+ if s !~ '^[a-z][a-z0-9_]{0,62}$' then raise exception 'Name the source, as okb_list_sources gives it' using errcode='22023'; end if;
+ if p_kind not in ('github','linear','fireflies') then raise exception 'An alert''s kind is github, linear or fireflies' using errcode='22023'; end if;
+ if length(coalesce(p_secret,''))<8 or length(p_secret)>1000 then raise exception 'A signing secret is 8 to 1,000 characters' using errcode='22023'; end if;
+ id:=okb_private.keep_watch_secret('source_alert_'||s, p_secret, 'The secret '||s||'''s alerts are signed with, kept from the sources card');
+ insert into okb_private.source_alert(source, kind, secret_id, changed_by) values (s, p_kind, id, p_by)
+ on conflict (source) do update set kind=excluded.kind, secret_id=excluded.secret_id, changed_by=excluded.changed_by, changed_at=clock_timestamp();
+ return jsonb_build_object('source', s, 'kind', p_kind);
+end $$;
+
+-- Removes a source's signing secret, for an administrator, so its alerts are refused. True when there was one.
+create or replace function okb_private.drop_alert_secret(p_source text, p_by uuid) returns boolean
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare s text:=lower(btrim(coalesce(p_source,''))); gone boolean;
+begin
+ if not okb_private.watch_administrator(p_by) then raise exception 'Only an administrator removes a signing secret' using errcode='42501'; end if;
+ delete from okb_private.source_alert where source=s;
+ gone:=found;
+ delete from vault.secrets where name='source_alert_'||s;
+ return gone;
+end $$;
+
+-- What source-alert checks an alert with: the kind of signature the source's alerts carry and its signing secret, or
+-- null when the source has none.
+create or replace function okb_private.alert_secret(p_source text) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select jsonb_build_object('kind', a.kind, 'secret', s.decrypted_secret)
+ from okb_private.source_alert a join vault.decrypted_secrets s on s.id=a.secret_id where a.source=p_source
+$$;
+
+-- Records that a source changed, now. When the change was last marked fetched stays as it is.
+create or replace function okb_private.mark_source_changed(p_source text) returns void
+language sql volatile security definer set search_path=pg_catalog as $$
+ insert into okb_private.source_change(source, changed_at) values (p_source, now())
+ on conflict (source) do update set changed_at=excluded.changed_at
+$$;
+
+-- Called by the schedule schedule.sql sets up: calls source-watch with the jobs secret to check each mailbox kept current
+-- (mode mail) or to fetch each calendar feed (mode calendar), only while there is one. Returns whether it called.
+create or replace function okb_private.watch_dispatch(p_mode text) returns boolean
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare address text; secret text;
+begin
+ if p_mode='mail' then
+  if not exists (select 1 from okb_private.mailbox where watch) then return false; end if;
+ elsif p_mode='calendar' then
+  if not exists (select 1 from okb_private.calendar_feed) then return false; end if;
+ else
+  raise exception 'source-watch''s mode is mail or calendar' using errcode='22023';
+ end if;
+ select decrypted_secret into address from vault.decrypted_secrets where name='file_search_project_url';
+ select decrypted_secret into secret from vault.decrypted_secrets where name='okb_jobs_secret';
+ if address is null or secret is null then
+  raise exception 'The project address or the jobs secret is missing from Vault: run schedule.sql' using errcode='55000';
+ end if;
+ perform net.http_post(url:=address||'/functions/v1/source-watch', body:=jsonb_build_object('mode', p_mode),
+  headers:=jsonb_build_object('Content-Type','application/json','Authorization','Bearer '||secret), timeout_milliseconds:=150000);
+ return true;
+end $$;
+revoke all on function okb_private.watch_administrator(uuid), okb_private.keep_watch_secret(text,text,text),
+ okb_private.keep_calendar_feed(text,text,text,uuid), okb_private.drop_calendar_feed(text,uuid),
+ okb_private.keep_alert_secret(text,text,text,uuid), okb_private.drop_alert_secret(text,uuid), okb_private.alert_secret(text),
+ okb_private.mark_source_changed(text), okb_private.watch_dispatch(text) from public, anon, authenticated;
+
 notify pgrst, 'reload schema';
 
-insert into okb_private.schema_upgrade(id) values ('0001-baseline'), ('0002-administration-and-plugin-scopes'), ('0003-guides-scope'), ('0004-invitation-codes'), ('0005-set-based-lookups'), ('0006-second-factor'), ('0007-graph-reader'), ('0008-private-sessions'), ('0009-real-agent-template'), ('0010-save-version-check'), ('0011-cost-growth'), ('0012-waiting-for-classes'), ('0013-routine-in-force'), ('0014-shared-logins'), ('0015-own-records-set'), ('0016-routine-in-force-later-links'), ('0017-connectors'), ('0018-provider-actors'), ('0019-maintenance-access'), ('0020-client-master-data'), ('0021-embed-on-the-device'), ('0022-person-connector-secrets'), ('0023-slack-approvals'), ('0024-actor-provider-in-get-actor'), ('0025-vault-keys'), ('0026-vault-only'), ('0027-routine-in-force-latest-version');
+-- ===================================================================
+-- 8aq. What arrives, read once. Upgrade 0031-intake.
+-- ===================================================================
+
+-- Each item that arrived: a row of a connected system, by its source, object and key, or a file's new version, by its
+-- stored file and version, with source files, its bucket as its object and its name as its key. text holds what triage
+-- reads, until triage is saved. waiting_on counts the item's attachments whose text file search has still to take, and
+-- released_at is when the item was ready for triage. label names who it is from and its title, as a person is shown
+-- them. sent is true for an email the person sent, which triage reads only for dated promises. triage_failed_at is when
+-- the item's triage job failed for good. suspect holds the reasons the intake found a message suspect, each
+-- { check, why }, or null. An item marked history is shown to no one.
+create table if not exists okb_private.new_item (
+ item_id uuid primary key default gen_random_uuid(),
+ scope_id uuid not null references okb.scope(scope_id) on delete cascade,
+ source text not null check (length(source) between 1 and 200),
+ object text not null check (length(object) between 1 and 200),
+ key text not null check (length(key) between 1 and 1000),
+ object_id uuid,
+ version_id uuid,
+ item_date timestamptz,
+ copied_at timestamptz not null default now(),
+ text text,
+ label jsonb not null default '{}'::jsonb check (jsonb_typeof(label)='object'),
+ attachments jsonb not null default '[]'::jsonb check (jsonb_typeof(attachments)='array'),
+ triage jsonb check (triage is null or jsonb_typeof(triage)='object'),
+ history boolean not null default false,
+ sent boolean not null default false,
+ waiting_on integer not null default 0 check (waiting_on>=0),
+ released_at timestamptz,
+ triage_failed_at timestamptz,
+ suspect jsonb check (suspect is null or jsonb_typeof(suspect)='array'),
+ fetched boolean not null default false,
+ constraint new_item_file check ((object_id is null)=(version_id is null))
+);
+create unique index if not exists new_item_row on okb_private.new_item(scope_id, source, object, key) where object_id is null;
+create unique index if not exists new_item_version on okb_private.new_item(object_id, version_id) where object_id is not null;
+create index if not exists new_item_shown on okb_private.new_item(scope_id, copied_at) where triage is not null and not history;
+create index if not exists new_item_waiting on okb_private.new_item(copied_at) where released_at is null;
+create index if not exists new_item_files on okb_private.new_item(scope_id, copied_at) where object_id is not null;
+revoke all on okb_private.new_item from public, anon, authenticated;
+
+-- Each person shown an item, and when. An item is shown once to each person who reads its scope.
+create table if not exists okb_private.item_notice (
+ item_id uuid not null references okb_private.new_item(item_id) on delete cascade,
+ actor_id uuid not null references okb.actor(actor_id),
+ notified_at timestamptz not null default now(),
+ primary key (item_id, actor_id)
+);
+revoke all on okb_private.item_notice from public, anon, authenticated;
+
+-- Triage runs in a hosted function while the business keeps its Anthropic API key, and an index_copy job reads an old
+-- copy's rows in source-pull.
+insert into okb_private.job_settings(kind, hosted_on, hosted_function) values ('triage', true, 'graph-reader'), ('index_copy', true, 'source-pull')
+on conflict (kind) do nothing;
+
+-- Queues one triage job for the items p_items of one scope, in the hosted lane while the business keeps its Anthropic
+-- API key in the Vault, and in a session otherwise. Returns the job, or null when there is no item.
+create or replace function okb_private.queue_triage(p_scope_id uuid, p_items uuid[]) returns uuid
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+begin
+ if coalesce(cardinality(p_items), 0)=0 then return null; end if;
+ return okb_private.enqueue_job(case when okb_private.graph_reader_on() then 'hosted' else 'session' end, 'triage',
+  (select s.code from okb.scope s where s.scope_id=p_scope_id), jsonb_build_object('items', to_jsonb(p_items)), 4);
+end $$;
+
+-- A text a person is shown about an item, such as who it is from, as one line of at most p_max characters, with each
+-- run of control characters written as one space. Null when nothing is left.
+create or replace function okb_private.item_line(p_text text, p_max integer) returns text
+language sql immutable set search_path=pg_catalog as $$
+ select nullif(left(btrim(regexp_replace(coalesce(p_text, ''), '[[:cntrl:]]+', ' ', 'g')), p_max), '')
+$$;
+revoke all on function okb_private.item_line(text,integer) from public, anon, authenticated;
+
+-- Notes the rows of one object of a source, in the scope p_scope, as new items. p_items is [{key, date, from, title,
+-- text, attachments, sent, suspect, spam}], attachments [{filename, size, mime_type, path or skipped}], sent true for a
+-- message the person sent, suspect the reasons the intake found it suspect, [{check, why}], and spam true when the
+-- system marked it spam. Who it is from and its title keep one line of 200 characters, and each reason one of 240. A
+-- row the server marked spam is triaged as noise at once, and goes to no triage job. p_fetched is true when the server
+-- fetched the rows from the system itself, and false when a person gave them. A row already noted is left as it is,
+-- unless it was given and this one was fetched: then this one replaces it under a new id, is triaged again, and is
+-- shown again.
+-- Each saved attachment whose text file search has already taken, or cannot take, is marked read, and the item waits
+-- for the others; whether an attachment is read, or a saved one skipped, is never taken from p_items. A row is history
+-- when p_history is true or its date is more than 7 days ago, and keeps no text. Every other row is ready for triage
+-- once nothing waits, and one triage job takes those. At most 500 items a call, each with at most 100 KB of text.
+-- Only the intake calls it, with the hosted functions' own login. Returns how many it noted, how many of those are
+-- history, how many replaced a given row, how many went to triage, and the triage job.
+create or replace function okb_private.note_new_items(p_scope text, p_source text, p_object text, p_items jsonb, p_history boolean,
+ p_fetched boolean default false)
+returns jsonb language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare sid uuid; noted integer; old integer; ready uuid[]; replaced uuid[]; job uuid;
+begin
+ select s.scope_id into sid from okb.scope s where s.code=p_scope;
+ if sid is null then raise exception 'No scope has the code %', p_scope using errcode='22023'; end if;
+ if coalesce(btrim(p_source), '')='' or coalesce(btrim(p_object), '')='' then
+  raise exception 'New items name their source and object' using errcode='22023'; end if;
+ if jsonb_typeof(coalesce(p_items, 'null'))<>'array' then raise exception 'New items are a list' using errcode='22023'; end if;
+ if exists (select 1 from jsonb_array_elements(p_items) x where jsonb_typeof(x)<>'object' or coalesce(btrim(x->>'key'), '')=''
+   or (x ? 'attachments' and jsonb_typeof(x->'attachments') not in ('array','null'))) then
+  raise exception 'Each new item names its key, and its attachments are a list' using errcode='22023'; end if;
+ if jsonb_array_length(p_items)>500 then raise exception 'New items are at most 500 a call' using errcode='22023'; end if;
+ if exists (select 1 from jsonb_array_elements(p_items) x where octet_length(x->>'text')>102400) then
+  raise exception 'A new item''s text is 100 KB at most' using errcode='22023'; end if;
+ -- A given row a fetched one replaces takes a new id, so a triage of the given row still under way saves nothing on
+ -- it, and each person who was shown the given row is shown the fetched one.
+ if coalesce(p_fetched, false) then
+  delete from okb_private.item_notice n using okb_private.new_item i
+  where n.item_id=i.item_id and i.scope_id=sid and i.source=lower(btrim(p_source)) and i.object=btrim(p_object) and i.object_id is null
+   and not i.fetched and i.key in (select x->>'key' from jsonb_array_elements(p_items) x);
+ end if;
+ with given as (
+  select distinct on (x->>'key') x->>'key' as key, (x->>'date')::timestamptz as item_date, x->>'text' as text,
+   jsonb_strip_nulls(jsonb_build_object('from', okb_private.item_line(x->>'from', 200), 'title', okb_private.item_line(x->>'title', 200))) as label,
+   coalesce(nullif(x->'attachments', 'null'::jsonb), '[]'::jsonb) as attachments, coalesce(x->'sent'='true'::jsonb, false) as sent,
+   (select jsonb_agg(jsonb_build_object('check', left(e->>'check', 40), 'why', okb_private.item_line(e->>'why', 240)) order by r.at)
+    from jsonb_array_elements(case when jsonb_typeof(x->'suspect')='array' then x->'suspect' else '[]'::jsonb end) with ordinality r(e, at)
+    where jsonb_typeof(e)='object') as suspect,
+   coalesce(x->'spam'='true'::jsonb, false) as spam
+  from jsonb_array_elements(p_items) x),
+ checked as (
+  select g.key, g.item_date, g.text, g.label, g.sent, g.suspect, g.spam,
+   coalesce((select jsonb_agg(case when jsonb_typeof(e)='object' and e ? 'path' and exists (select 1 from file_search.file_version v
+      where v.bucket_id=p_scope and v.name=e->>'path' and v.state in ('extracted','no_text','unsupported','failed'))
+     then e-'read'-'skipped'||'{"read": true}'::jsonb when jsonb_typeof(e)='object' and e ? 'path' then e-'read'-'skipped'
+     when jsonb_typeof(e)='object' then e-'read' else e end order by a.at)
+    from jsonb_array_elements(g.attachments) with ordinality a(e, at)), '[]'::jsonb) as attachments
+  from given g),
+ marked as (
+  select c.*, (select count(*) from jsonb_array_elements(c.attachments) e where jsonb_typeof(e)='object' and e ? 'path'
+    and not coalesce(e->'read'='true'::jsonb, false))::integer as waiting_on,
+   coalesce(p_history, false) or coalesce(c.item_date<now()-interval '7 days', false) as history from checked c),
+ added as (
+  insert into okb_private.new_item(scope_id, source, object, key, item_date, label, text, attachments, history, sent, waiting_on, released_at,
+   suspect, triage, fetched)
+  select sid, lower(btrim(p_source)), btrim(p_object), m.key, m.item_date, m.label, case when not m.history and not m.spam then m.text end, m.attachments,
+   m.history, m.sent, m.waiting_on, case when m.waiting_on=0 or m.spam then now() end, m.suspect,
+   case when m.spam then jsonb_build_object('class', 'noise', 'summary', 'The system it came from marked it as spam.', 'why', null, 'due', null,
+    'related', '[]'::jsonb, 'triaged_at', now(), 'by', 'server') end, coalesce(p_fetched, false)
+  from marked m
+  on conflict (scope_id, source, object, key) where object_id is null do update set
+   item_id=gen_random_uuid(), item_date=excluded.item_date, copied_at=now(), label=excluded.label, text=excluded.text, attachments=excluded.attachments,
+   history=excluded.history, sent=excluded.sent, waiting_on=excluded.waiting_on, released_at=excluded.released_at,
+   suspect=excluded.suspect, triage=excluded.triage, triage_failed_at=null, fetched=true
+  where not new_item.fetched and excluded.fetched
+  returning item_id, history, released_at, triage, xmax<>0 as replaced)
+ select count(*) filter (where not a.replaced), count(*) filter (where a.history and not a.replaced),
+  coalesce(array_agg(a.item_id order by a.item_id) filter (where not a.history and a.released_at is not null and a.triage is null), '{}'),
+  coalesce(array_agg(a.item_id order by a.item_id) filter (where a.replaced), '{}')
+ into noted, old, ready, replaced from added a;
+ job:=okb_private.queue_triage(sid, ready);
+ return jsonb_build_object('noted', noted, 'history', old, 'replaced', cardinality(replaced), 'queued', cardinality(ready), 'job_id', job);
+end $$;
+
+-- Keeps what triage says of an item: its class, a summary of one line of 160 characters, why, one line of 240, the
+-- date it names as due, and the files and records it relates to. The item's text is cleared. An email the person sent
+-- is a promise, with its due date, or noise, which makes it history. Any other item is action, know, noise or suspect.
+-- Refused otherwise. An item with reasons the intake found it suspect is suspect, whatever class p_triage gives. A suspect row's attachments already saved, the files in its attachments' folder, stay, but their
+-- chunks are withheld from search, the graph reader and embedding, what the graph reader read from them leaves the
+-- graph, and the files' embed and connections jobs end.
+-- Returns how many chunks it withheld.
+create or replace function okb_private.save_triage(p_item_id uuid, p_triage jsonb) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare i okb_private.new_item; t jsonb; due date; cls text:=p_triage->>'class'; withheld integer:=0;
+begin
+ if jsonb_typeof(coalesce(p_triage, 'null'))<>'object' then raise exception 'Triage is a JSON object' using errcode='22023'; end if;
+ select * into i from okb_private.new_item where item_id=p_item_id for update;
+ if i.item_id is null then raise exception 'No new item has the id %', p_item_id using errcode='22023'; end if;
+ -- An item the intake found suspect stays suspect, whatever its triage says: the text it was read from may argue otherwise.
+ if jsonb_typeof(i.suspect)='array' and jsonb_array_length(i.suspect)>0 then cls:='suspect';
+ elsif i.sent and coalesce(cls, '') not in ('promise','noise') then
+  raise exception 'A sent email''s class is promise or noise' using errcode='22023';
+ elsif not i.sent and coalesce(cls, '') not in ('action','know','noise','suspect') then
+  raise exception 'Triage''s class is action, know, noise or suspect, and promise only for an email the person sent' using errcode='22023'; end if;
+ if jsonb_typeof(coalesce(p_triage->'summary', '""'::jsonb))<>'string' or jsonb_typeof(coalesce(p_triage->'why', 'null'::jsonb)) not in ('string','null')
+  or jsonb_typeof(coalesce(p_triage->'related', '[]'::jsonb))<>'array' then
+  raise exception 'Triage''s summary and why are text, and related is a list' using errcode='22023'; end if;
+ begin due:=nullif(p_triage->>'due', '')::date;
+ exception when others then raise exception 'Triage''s due is a date, as YYYY-MM-DD' using errcode='22023';
+ end;
+ if cls='promise' and due is null then raise exception 'A promise names its due date' using errcode='22023'; end if;
+ t:=jsonb_build_object('class', cls, 'summary', coalesce(okb_private.item_line(p_triage->>'summary', 160), ''),
+  'why', okb_private.item_line(p_triage->>'why', 240), 'due', due, 'related', coalesce(p_triage->'related', '[]'::jsonb), 'triaged_at', now());
+ update okb_private.new_item set triage=t, text=null, released_at=coalesce(released_at, now()), triage_failed_at=null,
+  history=history or (sent and cls='noise')
+ where item_id=p_item_id returning * into i;
+ if cls='suspect' and i.object_id is null then
+  update file_search.chunk c set withheld=true
+  from file_search.file_version v, okb.scope s
+  where s.scope_id=i.scope_id and v.bucket_id=s.code and c.version_id=v.version_id and not c.withheld
+   and starts_with(v.name, okb.okb_attachment_folder(i.source, i.key));
+  get diagnostics withheld=row_count;
+  -- What the graph reader already read from those files is taken out of the graph, with each entity and relation
+  -- nothing else supports, so no view of the graph shows it.
+  delete from file_search.entity_source x using file_search.chunk c, file_search.file_version v, okb.scope s
+  where x.chunk_id=c.chunk_id and c.withheld and v.version_id=c.version_id and s.scope_id=i.scope_id and v.bucket_id=s.code
+   and starts_with(v.name, okb.okb_attachment_folder(i.source, i.key));
+  delete from file_search.relation_source x using file_search.chunk c, file_search.file_version v, okb.scope s
+  where x.chunk_id=c.chunk_id and c.withheld and v.version_id=c.version_id and s.scope_id=i.scope_id and v.bucket_id=s.code
+   and starts_with(v.name, okb.okb_attachment_folder(i.source, i.key));
+  perform file_search.delete_unsupported();
+  -- Nothing of those files waits for a vector or a reading any more, so their embed and connections jobs end.
+  update okb_private.job j set state='done', finished_at=clock_timestamp(),
+   result=jsonb_build_object('closed_by', 'okb', 'reason', 'The file is withheld: triage found its email suspect')
+  where j.kind in ('embed','connections') and (j.state='waiting' or (j.state='claimed' and not okb_private.job_claim_holds(j.claimed_at)))
+   and j.payload->>'file' in (select v.object_id::text from file_search.file_version v join okb.scope s on s.code=v.bucket_id
+    where s.scope_id=i.scope_id and v.object_id is not null and starts_with(v.name, okb.okb_attachment_folder(i.source, i.key)));
+ end if;
+ return jsonb_build_object('item_id', i.item_id, 'class', t->>'class', 'history', i.history, 'withheld', withheld);
+end $$;
+
+-- Releases each item that has waited 30 minutes for its attachments' text, and queues triage for those not history. Each
+-- attachment still being read is marked skipped, as reading, in place of its path.
+-- Moves each triage job no one has claimed to the hosted lane while the business keeps its Anthropic API key, and to a
+-- session while it does not. Returns how many items it released.
+create or replace function okb_private.release_items() returns integer
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare n integer; ready jsonb; s record; want text:=case when okb_private.graph_reader_on() then 'hosted' else 'session' end;
+begin
+ with released as (
+  update okb_private.new_item i set released_at=now(),
+   attachments=coalesce((select jsonb_agg(case when e ? 'path' and not exists (select 1 from file_search.file_version v
+     where v.bucket_id=c.code and v.name=e->>'path' and v.state in ('extracted','no_text','unsupported','failed'))
+    then (e-'path')||jsonb_build_object('skipped', 'reading') else e end order by x.at)
+    from jsonb_array_elements(i.attachments) with ordinality x(e, at)), '[]'::jsonb)
+  from okb.scope c where c.scope_id=i.scope_id and i.released_at is null and i.copied_at<now()-interval '30 minutes'
+  returning i.item_id, i.scope_id, i.history, i.triage),
+ counted as (select count(*) as n from released),
+ by_scope as (select r.scope_id, jsonb_agg(r.item_id order by r.item_id) as items from released r
+  where not r.history and r.triage is null group by r.scope_id)
+ select c.n, coalesce((select jsonb_object_agg(b.scope_id, b.items) from by_scope b), '{}'::jsonb) into n, ready from counted c;
+ for s in select key, value from jsonb_each(ready) loop
+  perform okb_private.queue_triage(s.key::uuid, array(select jsonb_array_elements_text(s.value)::uuid));
+ end loop;
+ update okb_private.job set lane=want where kind='triage' and state='waiting' and lane<>want;
+ return n;
+end $$;
+revoke all on function okb_private.queue_triage(uuid,uuid[]), okb_private.note_new_items(text,text,text,jsonb,boolean,boolean),
+ okb_private.save_triage(uuid,jsonb), okb_private.release_items() from public, anon, authenticated;
+
+-- A triage job that failed for good marks each of its items still untriaged, so no one waits for them, and no session
+-- is started for them.
+create or replace function okb_private.triage_failed() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+ update okb_private.new_item set triage_failed_at=now()
+ where triage is null and triage_failed_at is null and item_id::text in
+  (select jsonb_array_elements_text(case when jsonb_typeof(new.payload->'items')='array' then new.payload->'items' else '[]'::jsonb end));
+ return new;
+end $$;
+revoke all on function okb_private.triage_failed() from public, anon, authenticated;
+create or replace trigger triage_failed after update of state on okb_private.job
+ for each row when (new.kind='triage' and new.state='failed' and old.state<>'failed') execute function okb_private.triage_failed();
+
+-- A file whose text file search took is a new item. A file's first version holds its whole text. A later version holds
+-- only the lines it added since the version before, in order, compared by count, and is marked added; a later version
+-- that added no line is none. A later version of a WhatsApp chat is titled by the chat's name and the count of its added
+-- messages; a message it held before, whose sender was named since, is not added, and a version with no new message is
+-- none. These are history, shown to no one: a WhatsApp chat's first save with text, even when an earlier save was
+-- never read; a file under
+-- files/<label>/, a watched folder's, stored within 10 minutes of that folder's first file, as its first scan is; and
+-- each file once its scope has taken 20 files' items in the last 10 minutes. A copy of a connected system, a Parquet
+-- file under sources/, is noted by the intake, and the files of a sessions scope and of plugins, reference and guides
+-- are not noted. A source's saved attachment, under sources/<source>/attachments/<key>/, is part of the email's item
+-- whose attachments list it by that path: once file search has read it, or cannot, it is marked read there, the email
+-- waits for those still unread, and goes to triage when none is left. When triage already found that email suspect,
+-- the attachment's chunks are withheld from search. A second version of the same attachment changes
+-- nothing. Nothing here ever stops file search: a problem is a warning.
+create or replace function okb_private.file_new_items() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+declare sid uuid; t text; i okb_private.new_item; r record; hist boolean; changed_at timestamptz; folder text; began timestamptz;
+ prev uuid; added integer; chat text; item_label jsonb;
+begin
+ if new.object_id is null then return new; end if;
+ select s.scope_id into sid from okb.scope s where s.code=new.bucket_id and s.code not like 'sessions\_%' and s.code not in ('plugins','reference','guides');
+ if sid is null then return new; end if;
+ begin
+  if new.name ~ '^sources/[^/]+/attachments/[^/]+/' then
+   -- An attachment of an email triage already found suspect is withheld from search as it is read.
+   if exists (select 1 from okb_private.new_item x where x.scope_id=sid and x.object_id is null and x.source=split_part(new.name, '/', 2)
+     and x.triage->>'class'='suspect' and starts_with(new.name, okb.okb_attachment_folder(x.source, x.key))) then
+    update file_search.chunk set withheld=true where version_id=new.version_id and not withheld;
+   end if;
+   for r in update okb_private.new_item n set attachments=m.attachments, waiting_on=m.waiting,
+     released_at=case when m.waiting=0 then coalesce(n.released_at, now()) else n.released_at end
+    from (select x.item_id, x.released_at is not null as was_released, a.attachments,
+      (select count(*) from jsonb_array_elements(a.attachments) e where jsonb_typeof(e)='object' and e ? 'path'
+       and not coalesce(e->'read'='true'::jsonb, false))::integer as waiting
+     from okb_private.new_item x
+     cross join lateral (select jsonb_agg(case when jsonb_typeof(e)='object' and e->>'path'=new.name then e||'{"read": true}'::jsonb else e end
+       order by y.at) as attachments from jsonb_array_elements(x.attachments) with ordinality y(e, at)) a
+     where x.scope_id=sid and x.object_id is null and x.source=split_part(new.name, '/', 2)
+      and x.attachments @> jsonb_build_array(jsonb_build_object('path', new.name))
+      and not x.attachments @> jsonb_build_array(jsonb_build_object('path', new.name, 'read', true))) m
+    where n.item_id=m.item_id
+    returning n.item_id, n.waiting_on, n.history, n.triage is null as untriaged, m.was_released loop
+    if r.waiting_on=0 and not r.was_released and not r.history and r.untriaged then
+     perform okb_private.queue_triage(sid, array[r.item_id]);
+    end if;
+   end loop;
+   return new;
+  end if;
+  if new.state<>'extracted' or (starts_with(new.name, 'sources/') and lower(new.name) like '%.parquet') then return new; end if;
+  select v.version_id into prev from file_search.file_version v where v.object_id=new.object_id and v.version_id<>new.version_id
+   and v.queued_at<new.queued_at and exists (select 1 from file_search.section y where y.version_id=v.version_id)
+  order by v.queued_at desc limit 1;
+  item_label:=jsonb_build_object('title', okb_private.item_line(regexp_replace(new.name, '^.*/', ''), 200));
+  if prev is null then
+   select left(string_agg(x.body, E'\n\n' order by x.ordinal), 100000) into t from file_search.section x where x.version_id=new.version_id;
+  else
+   -- Each line the version before lacks: a line it held n times is passed over the first n times it comes here. In a
+   -- WhatsApp chat, a message line whose id the version before held is an old message whose sender was named since.
+   with now_lines as (select z.l, x.ordinal, z.n, row_number() over (partition by z.l order by x.ordinal, z.n) as k
+     from file_search.section x cross join lateral regexp_split_to_table(x.body, E'\n') with ordinality z(l, n)
+     where x.version_id=new.version_id and btrim(z.l)<>''),
+    before as (select z.l, count(*) as c from file_search.section x cross join lateral regexp_split_to_table(x.body, E'\n') z(l)
+     where x.version_id=prev and btrim(z.l)<>'' group by z.l),
+    seen as (select m[1] as id from file_search.section x cross join lateral regexp_matches(x.body, '<!-- wa:([A-Za-z0-9_.-]+) -->$', 'gn') m
+     where x.version_id=prev and starts_with(new.name, 'whatsapp/'))
+   select left(string_agg(a.l, E'\n' order by a.ordinal, a.n), 100000), count(*) filter (where a.l ~ '^- ')
+   into t, added
+   from now_lines a left join before b on b.l=a.l where a.k>coalesce(b.c, 0)
+    and not exists (select 1 from seen e where e.id=substring(a.l from '<!-- wa:([A-Za-z0-9_.-]+) -->$'));
+   item_label:=item_label||'{"added": true}'::jsonb;
+   if starts_with(new.name, 'whatsapp/') then
+    if added=0 then return new; end if;
+    select substring(x.body from '^#[ ]+([^\n]*)') into chat from file_search.section x
+    where x.version_id=new.version_id and x.body ~ '^#[ ]' order by x.ordinal limit 1;
+    item_label:=item_label||jsonb_build_object('title', okb_private.item_line(added||case when added=1 then ' new message in ' else ' new messages in ' end
+     ||coalesce(nullif(btrim(chat), ''), regexp_replace(new.name, '^.*/', '')), 200));
+   end if;
+  end if;
+  if coalesce(btrim(t), '')='' then return new; end if;
+  hist:=prev is null and starts_with(new.name, 'whatsapp/');
+  folder:=substring(new.name from '^files/[^/]+/');
+  if not hist and folder is not null then
+   select coalesce(o.updated_at, o.created_at) into changed_at from storage.objects o where o.id=new.object_id;
+   select min(o.created_at) into began from storage.objects o
+   where o.bucket_id=new.bucket_id and o.name like replace(replace(replace(folder, '\', '\\'), '%', '\%'), '_', '\_')||'%';
+   hist:=coalesce(changed_at<began+interval '10 minutes', false);
+  end if;
+  if not hist then
+   hist:=(select count(*) from okb_private.new_item n where n.scope_id=sid and n.object_id is not null
+    and n.copied_at>now()-interval '10 minutes')>=20;
+  end if;
+  insert into okb_private.new_item(scope_id, source, object, key, object_id, version_id, item_date, label, text, history, released_at)
+  values (sid, 'files', new.bucket_id, new.name, new.object_id, new.version_id, now(),
+   item_label, case when not hist then t end, hist, now())
+  on conflict (object_id, version_id) where object_id is not null do nothing
+  returning * into i;
+  if i.item_id is not null and not i.history then perform okb_private.queue_triage(sid, array[i.item_id]); end if;
+ exception when others then
+  raise warning 'OKB noted no new item for the file %: %', new.name, sqlerrm;
+ end;
+ return new;
+end $$;
+revoke all on function okb_private.file_new_items() from public, anon, authenticated;
+do $$
+begin
+ if to_regclass('file_search.file_version') is not null then
+  create or replace trigger file_new_items after update of state on file_search.file_version
+   for each row when (old.state='waiting' and new.state in ('extracted','no_text','unsupported','failed')) execute function okb_private.file_new_items();
+ end if;
+end $$;
+
+-- Called every minute by the schedule schedule.sql sets up. Moves each device job past its fallback_after to the hosted
+-- lane, fails each job whose fifth claim ran out, closes the embed and connections jobs with nothing left to do, ends
+-- each claim that ran out, releases each new item that waited 30 minutes for its attachments, and calls the hosted
+-- function of each kind job_settings switches on while one of its jobs waits in the hosted lane. Returns how many
+-- functions it called.
+create or replace function okb_private.jobs_dispatch() returns integer
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare address text; secret text; k record; called integer:=0;
+begin
+ update okb_private.job set lane='hosted', state='waiting'
+ where lane='device' and fallback_after is not null and created_at+fallback_after<clock_timestamp() and attempts<5
+  and (state='waiting' or (state='claimed' and not okb_private.job_claim_holds(claimed_at)));
+ update okb_private.job set state='failed', finished_at=clock_timestamp(), error=coalesce(error, 'No answer after five attempts')
+ where state='claimed' and attempts>=5 and not okb_private.job_claim_holds(claimed_at);
+ perform okb_private.close_embed_jobs();
+ perform okb_private.close_connections_jobs();
+ perform okb_private.end_lapsed_claims();
+ perform okb_private.release_items();
+ for k in select s.kind, s.hosted_function from okb_private.job_settings s
+  where s.hosted_on and s.hosted_function is not null
+   and exists (select 1 from okb_private.job j where j.lane='hosted' and j.kind=s.kind and j.state='waiting')
+  order by s.kind loop
+  if address is null then
+   select decrypted_secret into address from vault.decrypted_secrets where name='file_search_project_url';
+   select decrypted_secret into secret from vault.decrypted_secrets where name='okb_jobs_secret';
+   if address is null or secret is null then
+    raise exception 'The project address or the jobs secret is missing from Vault: run schedule.sql' using errcode='55000';
+   end if;
+  end if;
+  perform net.http_post(url:=address||'/functions/v1/'||k.hosted_function, body:=jsonb_build_object('kind', k.kind),
+   headers:=jsonb_build_object('Content-Type','application/json','Authorization','Bearer '||secret), timeout_milliseconds:=150000);
+  called:=called+1;
+ end loop;
+ return called;
+end $$;
+revoke all on function okb_private.jobs_dispatch() from public, anon, authenticated;
+
+-- Hosted pulls mark an object's history done: its first page with no next one is the last of its history, so the rows
+-- of every later pull go to triage. A person reads it on the source's objects.
+alter table okb_private.source_hosted add column if not exists history_done text[] not null default '{}';
+
+-- A source as a person reads it: where its copies are, its objects and whether its hosted pulls are on. An object whose
+-- history a hosted pull brought in whole shows history_done true, as one a session's pull marked in the record does.
+create or replace function okb_private.source_json(p_source text, p_scope text, p_record uuid, p_detail jsonb) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select jsonb_build_object('source', p_source, 'system', coalesce(p_detail->>'system', p_source), 'via', p_detail->>'via',
+  'scope', p_scope, 'bucket', p_scope, 'folder', 'sources/'||p_source||'/', 'record_id', p_record,
+  'ringfenced', p_scope<>'systems', 'hosted', coalesce((select h.hosted from okb_private.source_hosted h where h.source=p_source), false),
+  'objects', case when jsonb_typeof(p_detail->'objects')='array' then (select coalesce(jsonb_agg(case when jsonb_typeof(o)='object'
+     and o->>'name'=any(coalesce((select h.history_done from okb_private.source_hosted h where h.source=p_source), '{}'))
+    then o||'{"history_done": true}'::jsonb else o end order by n), '[]'::jsonb) from jsonb_array_elements(p_detail->'objects') with ordinality x(o, n))
+   else coalesce(p_detail->'objects', '[]'::jsonb) end, 'api_sha', okb_private.source_api_sha(p_detail),
+  'last_copy', (select max(o->>'last_copy') from jsonb_array_elements(case when jsonb_typeof(p_detail->'objects')='array' then p_detail->'objects' else '[]'::jsonb end) o))
+$$;
+
+-- What source-pull needs for one hosted pull: the scope of the record an administrator switched on, the object's api as
+-- it was then, the object's date and key fields as the record holds them now, and history_done, true once the record
+-- says the object's history is in or a hosted pull brought it in whole. Null when the pull isn't switched on.
+create or replace function okb_private.hosted_source(p_source text, p_object text) returns jsonb
+language sql stable security definer set search_path=pg_catalog as $$
+ select jsonb_build_object('source', h.source, 'scope', x.scope, 'system', coalesce(x.detail->>'system', h.source), 'api', h.api->p_object,
+  'date', l.o->>'date', 'key', l.o->>'key',
+  'history_done', coalesce(l.o->'history_done'='true'::jsonb, false) or p_object=any(h.history_done))
+ from okb_private.source_hosted h join okb_private.sources() x on x.record_id=h.record_id
+ left join lateral (select value as o from jsonb_array_elements(case when jsonb_typeof(x.detail->'objects')='array' then x.detail->'objects' else '[]'::jsonb end)
+  where value->>'name'=p_object limit 1) l on true
+ where h.source=p_source and h.hosted and h.api ? p_object and x.scope=h.scope
+$$;
+
+create or replace function okb_private.finish_hosted_job(p_job uuid, p_result jsonb, p_error text default null) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare j okb_private.job; dm uuid:=okb_private.data_mapper_ready();
+begin
+ select * into j from okb_private.job where job_id=p_job and lane='hosted' and state='claimed' and claimed_by=dm for update;
+ if j.job_id is null then raise exception 'That hosted job is not claimed' using errcode='55000'; end if;
+ if p_error is null then
+  update okb_private.job set state='done', result=coalesce(p_result,'{}'::jsonb), error=null, finished_at=clock_timestamp() where job_id=p_job returning * into j;
+  if j.kind='pull' and p_result ? 'cursor' then
+   update okb_private.source_hosted set cursors=cursors||jsonb_build_object(j.payload->>'object', p_result->'cursor') where source=j.payload->>'source';
+  end if;
+  if j.kind='pull' and p_result->'done'='true'::jsonb then
+   update okb_private.source_hosted set history_done=history_done||(j.payload->>'object')
+   where source=j.payload->>'source' and not ((j.payload->>'object')=any(history_done));
+  end if;
+ else
+  update okb_private.job set result=p_result, error=left(p_error, 2000),
+   state=case when attempts>=5 then 'failed' else 'claimed' end, finished_at=case when attempts>=5 then clock_timestamp() end
+  where job_id=p_job returning * into j;
+ end if;
+ update okb_private.job_claim set ended_at=clock_timestamp(), outcome=case when p_error is null then 'done' else 'error' end, error=left(p_error, 2000)
+ where claim_id=(select c.claim_id from okb_private.job_claim c where c.job_id=p_job and c.claimed_by=dm and c.ended_at is null order by c.claimed_at desc limit 1);
+ return jsonb_build_object('job', okb_private.job_json(j));
+end $$;
+
+-- A person queues an index_copy job for a copy, and an attachments job for a source whose rows carry attachments.
+-- The lane each kind of source job runs in.
+create or replace function okb_private.source_job_lane(p_kind text) returns text
+language sql immutable set search_path=pg_catalog as $$
+ select case when p_kind in ('pull','propose_terms','match_judge','review','query','attachments') then 'session'
+  when p_kind in ('profile','match','drift') then 'device' when p_kind='index_copy' then 'hosted' end
+$$;
+
+-- Queues a job for a source: pull, propose_terms, match_judge, review, query and attachments in a session; profile,
+-- match and drift on a person's computer; and index_copy in source-pull. Only a person who may open and change files in
+-- the source's scope queues one. A pull, profile, propose_terms or drift job for an object that already waits is not
+-- queued twice, nor an index_copy job for a copy, nor an attachments job for a source. A pull is always a session's:
+-- only the schedule queues a hosted pull, for a source whose hosted pulls are on. An index_copy job names one copy of
+-- the source, a Parquet file under sources/<source>/<object>/ in the source's scope, and is queued with that scope's
+-- bucket whatever the payload says. An attachments job takes the source and how many days back, 1 to 365, 90 when left
+-- out.
+create or replace function okb.okb_add_source_job(p_source text, p_kind text, p_payload jsonb default '{}'::jsonb, p_object text default null) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare s jsonb; lane text:=okb_private.source_job_lane(p_kind); id uuid; dedupe text; field text; kept jsonb; dropped integer:=0;
+begin
+ perform okb_private.current_actor();
+ if lane is null then raise exception 'A source''s job is pull, profile, propose_terms, match, match_judge, review, drift, query, index_copy or attachments' using errcode='22023'; end if;
+ if p_payload is not null and jsonb_typeof(p_payload)<>'object' then raise exception 'A job''s payload is a JSON object' using errcode='22023'; end if;
+ if pg_column_size(p_payload)>262144 then raise exception 'A job''s payload is 256 KB at most' using errcode='22023'; end if;
+ s:=okb_private.source_of(p_source);
+ if s is null or not ((s->>'scope')=any(okb_private.embedding_buckets())) then
+  return okb_private.log_refusal('okb_add_source_job', 'Refused: no source by that name is in a scope where you may change files', s->>'scope', 'model', null);
+ end if;
+ -- A match job that names no objects compares the scope's objects with a name, an email address or a phone number, as
+ -- the match job queued by itself does. With fewer than two such objects there is nothing to match, and it is refused.
+ if p_kind='match' and coalesce(jsonb_array_length(case when jsonb_typeof(p_payload->'objects')='array' then p_payload->'objects' end), 0)=0 then
+  kept:=okb_private.match_objects((s->>'scope_id')::uuid);
+  if coalesce(jsonb_array_length(kept), 0)<2 then
+   raise exception 'Nothing in % to match yet. A match needs two objects with a field for a name, an email address or a phone number', s->>'scope'
+    using errcode='22023';
+  end if;
+  p_payload:=coalesce(p_payload, '{}'::jsonb)||jsonb_build_object('objects', kept);
+  kept:=null;
+ end if;
+ -- A match job's objects and a match_judge job's pairs may name other sources: each must be in a scope where the person
+ -- may change files too, so nobody queues work that reads, or carries rows from, a scope that isn't theirs.
+ if exists (select 1 from (
+   select o->>'source' as n from jsonb_array_elements(case when jsonb_typeof(p_payload->'objects')='array' then p_payload->'objects' else '[]'::jsonb end) o
+   union all
+   select p->side->>'source' from jsonb_array_elements(case when jsonb_typeof(p_payload->'pairs')='array' then p_payload->'pairs' else '[]'::jsonb end) p
+    cross join (values ('a'), ('b')) v(side)) x
+  where not coalesce((okb_private.source_of(x.n)->>'scope')=any(okb_private.embedding_buckets()), false)) then
+  return okb_private.log_refusal('okb_add_source_job', 'Refused: the job names a source in a scope where you may not change files', s->>'scope', 'model', null);
+ end if;
+ -- A match_judge or review job carries the rows of the records it names, and anyone who may change files in its scope
+ -- may claim it. So each record it names is in a source of the job's own scope, and no row of a ringfenced scope goes
+ -- into a job in a wider one.
+ field:=case p_kind when 'match_judge' then 'pairs' when 'review' then 'items' end;
+ if field is not null and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(p_payload->field)='array' then p_payload->field else '[]'::jsonb end) p
+   cross join (values ('a'), ('b')) v(side)
+  where jsonb_typeof(p->side)='object' and (okb_private.source_of(p->side->>'source')->>'scope') is distinct from (s->>'scope')) then
+  return okb_private.log_refusal('okb_add_source_job', 'Refused: a match_judge or review job names only records of sources in its own scope', s->>'scope', 'model', null);
+ end if;
+ -- A pair a person split, or one already joined, goes to no match_judge or review job, so no later run asks about it again.
+ if field is not null and jsonb_typeof(p_payload->field)='array' then
+  select coalesce(jsonb_agg(p.value order by p.n) filter (where not okb_private.pair_settled(p.value)), '[]'::jsonb),
+   count(*) filter (where okb_private.pair_settled(p.value))
+  into kept, dropped from jsonb_array_elements(p_payload->field) with ordinality p(value, n);
+  if dropped>0 then
+   if jsonb_array_length(kept)=0 then
+    return jsonb_build_object('job_id', null, 'lane', lane, 'kind', p_kind, 'scope', s->>'scope', 'dropped', dropped);
+   end if;
+   p_payload:=p_payload||jsonb_build_object(field, kept);
+  end if;
+ end if;
+ if p_kind in ('pull','profile','propose_terms','drift') then
+  dedupe:=p_kind||':'||(s->>'source')||':'||coalesce(nullif(btrim(p_object),''),'*');
+ end if;
+ -- An index_copy job reads a copy that is there, of this source, in its own scope; source-pull downloads the bucket and
+ -- name the payload gives, so both are set here.
+ if p_kind='index_copy' then
+  field:=coalesce(p_payload->>'name', '');
+  if field !~ ('^sources/'||(s->>'source')||'/[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}/[^[:cntrl:]]+\.[Pp][Aa][Rr][Qq][Uu][Ee][Tt]$')
+   or field ~ '(^|/)\.\.?(/|$)' or split_part(field, '/', 3)='attachments' then
+   raise exception 'An index_copy job names a Parquet copy of %, under sources/%/<object>/', s->>'source', s->>'source' using errcode='22023';
+  end if;
+  if jsonb_typeof(coalesce(p_payload->'history', 'true'::jsonb))<>'boolean' then raise exception 'An index_copy job''s history is true or false' using errcode='22023'; end if;
+  if nullif(btrim(p_object),'') is not null and btrim(p_object)<>split_part(field, '/', 3) then
+   raise exception 'An index_copy job''s object is the folder its copy is in' using errcode='22023';
+  end if;
+  select o.id::text into dedupe from storage.objects o where o.bucket_id=s->>'scope' and o.name=field;
+  if dedupe is null then raise exception 'No copy is stored at % in %', field, s->>'scope' using errcode='22023'; end if;
+  dedupe:='index_copy:'||dedupe;
+  p_object:=split_part(field, '/', 3);
+  p_payload:=jsonb_build_object('bucket', s->>'scope', 'name', field, 'history', coalesce(p_payload->'history', 'true'::jsonb));
+ end if;
+ if p_kind='attachments' then
+  if (case coalesce(jsonb_typeof(p_payload->'days'), 'null') when 'null' then false
+    when 'number' then (p_payload->>'days')::numeric not between 1 and 365 or (p_payload->>'days')::numeric<>trunc((p_payload->>'days')::numeric)
+    else true end) then
+   raise exception 'An attachments job''s days is a whole number from 1 to 365' using errcode='22023';
+  end if;
+  dedupe:='attachments:'||(s->>'source');
+  p_object:=null;
+  p_payload:=jsonb_build_object('days', coalesce((p_payload->>'days')::integer, 90));
+ end if;
+ id:=okb_private.enqueue_job(lane, p_kind, s->>'scope',
+  coalesce(p_payload,'{}'::jsonb)||jsonb_build_object('source', s->>'source')||case when nullif(btrim(p_object),'') is not null then jsonb_build_object('object', btrim(p_object)) else '{}'::jsonb end,
+  case p_kind when 'pull' then 5 when 'review' then 3 when 'query' then 2 else 6 end, dedupe);
+ return jsonb_build_object('job_id', id, 'lane', lane, 'kind', p_kind, 'scope', s->>'scope')||case when dropped>0 then jsonb_build_object('dropped', dropped) else '{}'::jsonb end;
+end $$;
+
+-- ---- A person's side. ----
+
+-- Checks that the person may give a source's rows: only a person who may read and change files in the source's scope,
+-- and not a mailbox's or a calendar feed's source, which Real Agent copies itself. Items come only from a source's copy,
+-- so a list of items that is not empty is refused. A refusal is logged. Answers as okb_private.note_new_items does.
+create or replace function okb.okb_note_new_items(p_source text, p_object text, p_items jsonb, p_history boolean default false)
+returns jsonb language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare s jsonb;
+begin
+ perform okb_private.lock_writes();
+ perform okb_private.current_actor();
+ s:=okb_private.source_of(p_source);
+ if s is null or not ((s->>'scope')=any(array(select okb_storage.usable_buckets('read'))))
+  or not ((s->>'scope')=any(array(select okb_storage.usable_buckets('edit')))) then
+  return okb_private.log_refusal('okb_note_new_items', 'Refused: no source by that name is in a scope where you may change files', s->>'scope', 'model', null);
+ end if;
+ if exists (select 1 from okb_private.mailbox m where 'mail_'||replace(m.name, '-', '_')=s->>'source')
+  or exists (select 1 from okb_private.calendar_feed f where f.source=s->>'source') then
+  return okb_private.log_refusal('okb_note_new_items', 'Refused: Real Agent copies this source itself', s->>'scope', 'model', null);
+ end if;
+ if jsonb_typeof(coalesce(p_items, '[]'::jsonb))<>'array' or jsonb_array_length(coalesce(p_items, '[]'::jsonb))>0 then
+  return okb_private.log_refusal('okb_note_new_items', 'Refused: new items come from a source''s copy', s->>'scope', 'model', null);
+ end if;
+ return okb_private.note_new_items(s->>'scope', s->>'source', p_object, '[]'::jsonb, p_history);
+end $$;
+
+-- Up to p_limit triaged items, at most 50, in the scopes the person reads, copied since their read there began, that
+-- they have not been shown and that are not history: suspect first, then action and promise, then know, the newest
+-- first in each. An administrator reads every scope from the start. Each item gives its scope, source, object, key, who
+-- it is from, its title, date, attachments, triage, and the reasons the intake found it suspect, or null. The noise items not yet shown are not listed: noise counts them, and
+-- noise_ids gives the newest 200, to mark notified with the items shown. untriaged counts the items whose triage job
+-- waits for a session, in the scopes where the person may change files, so may run it.
+create or replace function okb.okb_waiting_items(p_limit integer default 20) returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare a okb.actor;
+begin
+ a:=okb_private.read_actor();
+ return (with readable as (
+   select s.scope_id, s.code, case when a.authority_class='administrator' then '-infinity'::timestamptz
+    else coalesce((select min(z.issued_at) from okb.authorisation z where z.executor_actor_id=a.actor_id and z.scope_id=s.scope_id
+     and z.mode='standing_permission' and z.record_id is null and not z.own_records and 'read'=any(z.allowed_actions)
+     and okb_private.authority_live(z.authorisation_id)), 'infinity'::timestamptz) end as since
+   from okb.scope s where s.code in (select okb_storage.usable_buckets('read'))),
+  unseen as (
+   select n.*, r.code from okb_private.new_item n join readable r on r.scope_id=n.scope_id and n.copied_at>=r.since
+   where not n.history and not exists (select 1 from okb_private.item_notice x where x.item_id=n.item_id and x.actor_id=a.actor_id)),
+  shown as (
+   select u.*, case u.triage->>'class' when 'suspect' then 0 when 'action' then 1 when 'promise' then 1 else 2 end as rank from unseen u
+   where u.triage is not null and u.triage->>'class'<>'noise'
+   order by rank, coalesce(u.item_date, u.copied_at) desc, u.item_id limit greatest(1, least(coalesce(p_limit, 20), 50))),
+  noise as (select u.item_id, u.copied_at from unseen u where u.triage->>'class'='noise'),
+  in_session as (
+   select distinct e.v from okb_private.job j
+   cross join lateral jsonb_array_elements_text(case when jsonb_typeof(j.payload->'items')='array' then j.payload->'items' else '[]'::jsonb end) e(v)
+   where j.kind='triage' and j.lane='session' and j.state='waiting' and j.scope_id in (select s.scope_id from okb.scope s where s.code=any(okb_private.embedding_buckets())))
+  select jsonb_build_object(
+   'items', coalesce((select jsonb_agg(jsonb_build_object('item_id', i.item_id, 'scope', i.code, 'source', i.source, 'object', i.object,
+     'key', i.key, 'from', i.label->>'from', 'title', i.label->>'title', 'item_date', coalesce(i.item_date, i.copied_at),
+     'attachments', i.attachments, 'triage', i.triage, 'suspect', i.suspect) order by i.rank, coalesce(i.item_date, i.copied_at) desc, i.item_id) from shown i), '[]'::jsonb),
+   'noise', (select count(*) from noise),
+   'noise_ids', coalesce((select jsonb_agg(z.item_id order by z.copied_at desc, z.item_id)
+     from (select * from noise order by copied_at desc, item_id limit 200) z), '[]'::jsonb),
+   'untriaged', (select count(*) from unseen u where u.triage is null and u.triage_failed_at is null and u.item_id::text in (select v from in_session))));
+end $$;
+
+-- Marks the items p_item_ids shown to the person, in the scopes they read, noise items included. Returns how many it
+-- marked.
+create or replace function okb.okb_mark_notified(p_item_ids uuid[]) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; readable uuid[]; marked integer;
+begin
+ perform okb_private.lock_writes();
+ a:=okb_private.current_actor();
+ readable:=array(select s.scope_id from okb.scope s where s.code in (select okb_storage.usable_buckets('read')));
+ insert into okb_private.item_notice(item_id, actor_id)
+ select n.item_id, a.actor_id from okb_private.new_item n where n.item_id=any(coalesce(p_item_ids, '{}')) and n.scope_id=any(readable)
+ on conflict (item_id, actor_id) do nothing;
+ get diagnostics marked=row_count;
+ return jsonb_build_object('marked', marked);
+end $$;
+
+-- Keeps what triage says of one item, as okb_private.save_triage does, only for the person holding a live claim on a
+-- triage job whose items list it, while the item is untriaged and in a scope where they may read and change files; a
+-- refusal is logged.
+create or replace function okb.okb_save_triage(p_item_id uuid, p_triage jsonb) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; code text; sid uuid; untriaged boolean;
+begin
+ perform okb_private.lock_writes();
+ a:=okb_private.current_actor();
+ select s.code, s.scope_id, i.triage is null into code, sid, untriaged
+ from okb_private.new_item i join okb.scope s on s.scope_id=i.scope_id where i.item_id=p_item_id for update of i;
+ if code is null or not (code=any(array(select okb_storage.usable_buckets('read'))))
+  or not (code=any(array(select okb_storage.usable_buckets('edit')))) then
+  return okb_private.log_refusal('okb_save_triage', 'Refused: no new item by that id is in a scope where you may change files', code, null, null);
+ end if;
+ if not exists (select 1 from okb_private.job j where j.kind='triage' and j.state='claimed' and j.scope_id=sid
+   and j.claimed_by=a.actor_id and okb_private.job_claim_holds(j.claimed_at)
+   and jsonb_typeof(j.payload->'items')='array' and j.payload->'items' ? p_item_id::text) then
+  return okb_private.log_refusal('okb_save_triage',
+   'Refused: triage is saved only by the person holding a live claim on a triage job that lists the item', code, null, null);
+ end if;
+ if not untriaged then
+  return okb_private.log_refusal('okb_save_triage', 'Refused: that item''s triage is already saved', code, null, null);
+ end if;
+ return okb_private.save_triage(p_item_id, p_triage);
+end $$;
+
+-- The untriaged items of p_item_ids, as a session's triage reads them, in scopes where the person may read and change
+-- files: each one's scope, source, object, key, who it is from, its title, date, whether the person sent it, whether its
+-- text is only the lines a file added, its text, attachments, and the reasons the intake found it suspect, or null. An item that is
+-- triaged, history, or in another scope is left out.
+create or replace function okb.okb_get_new_items(p_item_ids uuid[]) returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare b text[];
+begin
+ perform okb_private.read_actor();
+ b:=array(select okb_storage.usable_buckets('read') intersect select okb_storage.usable_buckets('edit'));
+ return jsonb_build_object('items', coalesce((select jsonb_agg(jsonb_build_object('item_id', n.item_id, 'scope', s.code, 'source', n.source,
+   'object', n.object, 'key', n.key, 'from', n.label->>'from', 'title', n.label->>'title', 'item_date', coalesce(n.item_date, n.copied_at),
+   'sent', n.sent, 'added', coalesce(n.label->'added'='true'::jsonb, false), 'text', n.text, 'attachments', n.attachments, 'suspect', n.suspect)
+   order by n.copied_at, n.item_id)
+  from okb_private.new_item n join okb.scope s on s.scope_id=n.scope_id
+  where n.item_id=any(coalesce(p_item_ids, '{}')) and n.triage is null and not n.history and s.code=any(b)), '[]'::jsonb));
+end $$;
+-- The folder a row's attachments are saved in, as the intake's attachmentFolder writes it: sources/<source>/attachments/
+-- <key>/, with each character of the key other than a letter, a digit, _, . or - written as _. When that changes the
+-- key, or the key is empty, only dots, over 200 characters or ends in - and 8 lowercase hex digits, as a hashed folder
+-- does, the folder is the cleaned key cut to 190 characters, then - and the first 8 hex digits of the key's SHA-256, so
+-- two keys never share a folder. Null for a source name OKB
+-- does not take.
+create or replace function okb.okb_attachment_folder(p_source text, p_key text) returns text
+language sql stable set search_path=pg_catalog as $$
+ select 'sources/'||p_source||'/attachments/'||case when k.c=p_key and length(p_key) between 1 and 200 and p_key !~ '^\.+$'
+   and p_key !~ '-[0-9a-f]{8}$' then p_key
+  else left(k.c, 190)||'-'||left(encode(sha256(convert_to(coalesce(p_key, ''), 'UTF8')), 'hex'), 8) end||'/'
+ from (select regexp_replace(coalesce(p_key, ''), '[^A-Za-z0-9_.-]', '_', 'g') as c) k
+ where p_source ~ '^[a-z][a-z0-9_]{0,62}$'
+$$;
+revoke all on function okb.okb_note_new_items(text,text,jsonb,boolean), okb.okb_waiting_items(integer),
+ okb.okb_mark_notified(uuid[]), okb.okb_save_triage(uuid,jsonb), okb.okb_get_new_items(uuid[]),
+ okb.okb_attachment_folder(text,text) from public, anon;
+grant execute on function okb.okb_note_new_items(text,text,jsonb,boolean), okb.okb_waiting_items(integer),
+ okb.okb_mark_notified(uuid[]), okb.okb_save_triage(uuid,jsonb), okb.okb_get_new_items(uuid[]),
+ okb.okb_attachment_folder(text,text) to authenticated;
+notify pgrst, 'reload schema';
+
+-- ===================================================================
+-- 8ar. Mailboxes, read, drafted, sent from and kept current. Upgrade 0033-mailbox.
+-- ===================================================================
+
+-- Where each mailbox is and who signs in to it, one row per mailbox: its IMAP host and port, its username, its From
+-- address, its SMTP host and port, for a mailbox that sends, its signatures, and whether source-watch keeps it current.
+-- The password is not here: it is saved in the Vault as the secret imap_<name>, by okb-mail, once okb_list_mailboxes or
+-- okb_save_mailbox has accepted the caller as an administrator. Only the functions below read or change a row.
+create table if not exists okb_private.mailbox (
+ name text primary key check (name ~ '^[a-z0-9][a-z0-9_]{0,39}$'),
+ host text not null,
+ port int not null default 993 check (port between 1 and 65535),
+ username text not null,
+ updated_at timestamptz not null default now(),
+ address text check (address is null or (length(address)<=320 and address ~ '^[^@\s<>,;"]+@[^@\s<>,;"]+\.[^@\s<>,;"]+$')),
+ smtp_host text,
+ smtp_port int not null default 465 check (smtp_port between 1 and 65535),
+ signature text,
+ signature_html text check (signature_html is null or length(signature_html)<=50000),
+ watch boolean not null default false
+);
+revoke all on okb_private.mailbox from public, anon, authenticated;
+
+-- Where source-watch's last check of a mailbox got to, for the inbox and for the folder the server marks \Sent: each
+-- folder's UIDVALIDITY and UIDNEXT, and, while a folder's first copy, or its copy after a new UIDVALIDITY, still has
+-- messages to take, the UIDNEXT that copy began at, below which each message is history. Then when it checked and
+-- copied, how many messages it has copied, what went wrong, never a password, and since when a check holds it, so two
+-- checks never copy the same messages.
+create table if not exists okb_private.mailbox_watch (
+ name text primary key references okb_private.mailbox(name) on delete cascade on update cascade,
+ uidvalidity text check (length(uidvalidity)<=40),
+ uidnext bigint check (uidnext>=0),
+ history_until bigint check (history_until>=0),
+ sent_uidvalidity text check (length(sent_uidvalidity)<=40),
+ sent_uidnext bigint check (sent_uidnext>=0),
+ sent_history_until bigint check (sent_history_until>=0),
+ last_checked timestamptz,
+ last_copy timestamptz,
+ copied bigint not null default 0,
+ last_error text check (length(last_error)<=500),
+ running_since timestamptz
+);
+revoke all on okb_private.mailbox_watch from public, anon, authenticated;
+
+-- The domains the person has written to from each mailbox, as its Sent folder's copies give them. A mailbox's check
+-- reads them to find an inbox email suspect: a Reply-To on a domain written to is not suspect, and a From domain that
+-- looks like one written to, without being it, is.
+create table if not exists okb_private.mail_known_domain (
+ mailbox text not null references okb_private.mailbox(name) on delete cascade,
+ domain text not null check (length(domain) between 1 and 253),
+ first_seen timestamptz not null default now(),
+ primary key (mailbox, domain)
+);
+revoke all on okb_private.mail_known_domain from public, anon, authenticated;
+
+-- Saves a mailbox's settings: adds it, or changes the one that has the name. Only an administrator saves one. The name is
+-- lowercase letters, digits, _ and -, at most 40, and starts with a letter or digit. The From address is one email
+-- address, the username when none is given. A mailbox with an SMTP host sends as well as drafts: ports 587, 25 and
+-- 2525 use STARTTLS and any other port implicit TLS. The signature is plain text, at most 2,000 characters, put under
+-- the body of each draft and message. Answers the saved row, never a password.
+create or replace function okb_private.save_mailbox(p_name text, p_host text, p_port int, p_username text, p_address text default null,
+ p_smtp_host text default null, p_smtp_port int default 465, p_signature text default null) returns jsonb
+language plpgsql security definer set search_path=pg_catalog set "TimeZone" to 'UTC' as $$
+declare a okb.actor; n text:=lower(btrim(coalesce(p_name,''))); h text:=lower(btrim(coalesce(p_host,''))); u text:=btrim(coalesce(p_username,''));
+ e text:=nullif(btrim(coalesce(p_address,'')),''); sh text:=nullif(lower(btrim(coalesce(p_smtp_host,''))),'');
+ sig text:=nullif(btrim(coalesce(p_signature,''),E' \n\r\t'),'');
+ dns constant text:='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$'; m okb_private.mailbox;
+begin
+ perform okb_private.lock_writes(); a:=okb_private.current_actor();
+ if a.actor_kind<>'human' or a.authority_class<>'administrator' then raise exception 'Only an administrator saves a mailbox' using errcode='42501'; end if;
+ if n !~ '^[a-z0-9][a-z0-9_]{0,39}$' then
+  raise exception 'A mailbox name is lowercase letters, digits, _ and -, at most 40, starting with a letter or digit, as p_name' using errcode='22023';
+ end if;
+ if length(h)>253 or h !~ dns then raise exception 'Give the mailbox''s host as a DNS name: letters, digits and inner hyphens in dot-separated labels of at most 63, at most 253 in all, as p_host' using errcode='22023'; end if;
+ if p_port is null or p_port<1 or p_port>65535 then raise exception 'The port is from 1 to 65535, as p_port' using errcode='22023'; end if;
+ if u='' or length(u)>320 or u ~ '[[:cntrl:]]' then raise exception 'Give the username, at most 320 characters and no control characters, as p_username' using errcode='22023'; end if;
+ e:=coalesce(e,u);
+ if length(e)>320 or e !~ '^[^@\s<>,;"]+@[^@\s<>,;"]+\.[^@\s<>,;"]+$' then
+  raise exception 'Give the From address as one email address, such as ann@example.com, as p_address' using errcode='22023';
+ end if;
+ if sh is not null and (length(sh)>253 or sh !~ dns) then
+  raise exception 'Give the SMTP host as a DNS name, as p_smtp_host, or none for a mailbox that only drafts' using errcode='22023';
+ end if;
+ if p_smtp_port is null or p_smtp_port<1 or p_smtp_port>65535 then raise exception 'The SMTP port is from 1 to 65535, as p_smtp_port' using errcode='22023'; end if;
+ if length(sig)>2000 then raise exception 'The signature is at most 2,000 characters, as p_signature' using errcode='22023'; end if;
+ insert into okb_private.mailbox(name,host,port,username,updated_at,address,smtp_host,smtp_port,signature)
+ values(n,h,p_port,u,clock_timestamp(),e,sh,p_smtp_port,sig)
+ on conflict (name) do update set host=excluded.host, port=excluded.port, username=excluded.username, updated_at=excluded.updated_at,
+  address=excluded.address, smtp_host=excluded.smtp_host, smtp_port=excluded.smtp_port, signature=excluded.signature
+ returning * into m;
+ return jsonb_build_object('name',m.name,'host',m.host,'port',m.port,'username',m.username,'address',m.address,'smtp_host',m.smtp_host,
+  'smtp_port',m.smtp_port,'signature',m.signature,'updated_at',m.updated_at);
+end $$;
+
+-- The same, for a person signed in: a refusal for a person who is not an administrator is logged, as the second
+-- factor's is.
+create or replace function okb.okb_save_mailbox(p_name text, p_host text, p_port int, p_username text, p_address text default null,
+ p_smtp_host text default null, p_smtp_port int default 465, p_signature text default null) returns jsonb
+language plpgsql security definer set search_path=pg_catalog set "TimeZone" to 'UTC' as $$
+declare m text; c text;
+begin
+ return okb_private.save_mailbox(p_name,p_host,p_port,p_username,p_address,p_smtp_host,p_smtp_port,p_signature);
+exception when insufficient_privilege then
+ get stacked diagnostics m=message_text, c=pg_exception_context;
+ if split_part(c,E'\n',1) not like '%at RAISE' then raise; end if;
+ return okb_private.log_refusal('okb_save_mailbox',m,null,null,null);
+end $$;
+
+-- Sets a mailbox's plain-text signature, its HTML signature or both, for an administrator. A part given as null is kept,
+-- and a part given as an empty string, or as spaces alone, is removed. The plain-text signature is at most 2,000
+-- characters and the HTML one at most 50,000. Answers the mailbox's name and both signatures as they are now stored.
+create or replace function okb_private.save_mailbox_signature(p_name text, p_text text default null, p_html text default null) returns jsonb
+language plpgsql security definer set search_path=pg_catalog set "TimeZone" to 'UTC' as $$
+declare a okb.actor; n text:=lower(btrim(coalesce(p_name,'')));
+ t text:=btrim(p_text,E' \n\r\t'); h text:=btrim(p_html,E' \n\r\t'); m okb_private.mailbox;
+begin
+ perform okb_private.lock_writes(); a:=okb_private.current_actor();
+ if a.actor_kind<>'human' or a.authority_class<>'administrator' then raise exception 'Only an administrator sets a mailbox''s signature' using errcode='42501'; end if;
+ if p_text is null and p_html is null then raise exception 'Give the plain-text signature as p_text, the HTML signature as p_html, or both' using errcode='22023'; end if;
+ if length(t)>2000 then raise exception 'The signature is at most 2,000 characters, as p_text' using errcode='22023'; end if;
+ if length(h)>50000 then raise exception 'The HTML signature is at most 50,000 characters, as p_html' using errcode='22023'; end if;
+ update okb_private.mailbox set
+  signature=case when p_text is null then signature else nullif(t,'') end,
+  signature_html=case when p_html is null then signature_html else nullif(h,'') end,
+  updated_at=clock_timestamp()
+ where name=n returning * into m;
+ if m.name is null then raise exception 'No mailbox is named "%"', n using errcode='22023'; end if;
+ return jsonb_build_object('name',m.name,'signature',m.signature,'signature_html',m.signature_html,'updated_at',m.updated_at);
+end $$;
+
+create or replace function okb.okb_save_mailbox_signature(p_name text, p_text text default null, p_html text default null) returns jsonb
+language plpgsql security definer set search_path=pg_catalog set "TimeZone" to 'UTC' as $$
+declare m text; c text;
+begin
+ return okb_private.save_mailbox_signature(p_name,p_text,p_html);
+exception when insufficient_privilege then
+ get stacked diagnostics m=message_text, c=pg_exception_context;
+ if split_part(c,E'\n',1) not like '%at RAISE' then raise; end if;
+ return okb_private.log_refusal('okb_save_mailbox_signature',m,null,null,null);
+end $$;
+
+-- Every mailbox's settings, whether it is kept current, and its time of saving, by name, for an administrator. Never a
+-- password.
+create or replace function okb.okb_list_mailboxes() returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog set "TimeZone" to 'UTC' as $$
+declare a okb.actor;
+begin
+ a:=okb_private.read_actor();
+ if a.actor_kind is distinct from 'human' or a.authority_class is distinct from 'administrator' then raise exception 'Only an administrator lists mailboxes' using errcode='42501'; end if;
+ return jsonb_build_object('items',coalesce((select jsonb_agg(jsonb_build_object('name',m.name,'host',m.host,'port',m.port,'username',m.username,
+  'address',m.address,'smtp_host',m.smtp_host,'smtp_port',m.smtp_port,'signature',m.signature,'signature_html',m.signature_html,'watch',m.watch,
+  'updated_at',m.updated_at) order by m.name) from okb_private.mailbox m),'[]'::jsonb));
+end $$;
+
+-- Switches source-watch's check of a mailbox on or off, for an administrator; a refusal is logged. Answers the mailbox,
+-- whether it is kept current, and the source its messages are copied to. Turning it off keeps where the check got to.
+create or replace function okb.okb_set_mailbox_watch(p_name text, p_on boolean) returns jsonb
+language plpgsql volatile security definer set search_path=pg_catalog as $$
+declare a okb.actor; n text:=lower(btrim(coalesce(p_name,''))); m okb_private.mailbox;
+begin
+ perform okb_private.lock_writes(); a:=okb_private.current_actor();
+ if a.actor_kind<>'human' or a.authority_class<>'administrator' then
+  return okb_private.log_refusal('okb_set_mailbox_watch', 'Refused: only an administrator keeps a mailbox current', null, null, null);
+ end if;
+ update okb_private.mailbox set watch=coalesce(p_on,false) where name=n returning * into m;
+ if m.name is null then raise exception 'No mailbox is named "%"', n using errcode='22023'; end if;
+ return jsonb_build_object('name', m.name, 'watch', m.watch, 'source', 'mail_'||replace(m.name,'-','_'));
+end $$;
+revoke all on function okb_private.save_mailbox(text,text,int,text,text,text,int,text), okb_private.save_mailbox_signature(text,text,text)
+ from public, anon, authenticated;
+revoke all on function okb.okb_save_mailbox(text,text,int,text,text,text,int,text), okb.okb_save_mailbox_signature(text,text,text),
+ okb.okb_list_mailboxes(), okb.okb_set_mailbox_watch(text,boolean) from public, anon;
+grant execute on function okb.okb_save_mailbox(text,text,int,text,text,text,int,text), okb.okb_save_mailbox_signature(text,text,text),
+ okb.okb_list_mailboxes(), okb.okb_set_mailbox_watch(text,boolean) to authenticated;
+
+notify pgrst, 'reload schema';
+
+insert into okb_private.schema_upgrade(id) values ('0001-baseline'), ('0002-administration-and-plugin-scopes'), ('0003-guides-scope'), ('0004-invitation-codes'), ('0005-set-based-lookups'), ('0006-second-factor'), ('0007-graph-reader'), ('0008-private-sessions'), ('0009-real-agent-template'), ('0010-save-version-check'), ('0011-cost-growth'), ('0012-waiting-for-classes'), ('0013-routine-in-force'), ('0014-shared-logins'), ('0015-own-records-set'), ('0016-routine-in-force-later-links'), ('0017-connectors'), ('0018-provider-actors'), ('0019-maintenance-access'), ('0020-client-master-data'), ('0021-embed-on-the-device'), ('0022-person-connector-secrets'), ('0023-slack-approvals'), ('0024-actor-provider-in-get-actor'), ('0025-vault-keys'), ('0026-vault-only'), ('0027-routine-in-force-latest-version'), ('0028-job-queue'), ('0029-sources'), ('0030-keep-current'), ('0031-intake'), ('0032-fetched-rows-win'), ('0033-mailbox'), ('0034-file-items-added-lines');
 
 -- ===================================================================
 -- Next: bootstrap.sql creates the first administrator, the first scope

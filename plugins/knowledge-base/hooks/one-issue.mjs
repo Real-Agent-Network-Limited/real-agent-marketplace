@@ -5,10 +5,13 @@
 // the reply back once to be rewritten with the first question only. A second try stands, and every other session's
 // reply goes ahead. The reply is `last_assistant_message`, or the last agent turn of `transcript_path` on a Claude
 // Code that gives none.
-import { realpathSync } from "node:fs";
+//
+// In a session whose tool list holds the desktop app's wrap_up, a turn that drew a question card with the connector's
+// show_card, and carried out no wrap_up call, is sent back once to ask the card's question there.
+import { readFileSync, realpathSync } from "node:fs";
 import { argv, stdin, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
-import { AGENTS } from "./agent-tools.mjs";
+import { AGENTS, REAL_AGENT_LISTED } from "./agent-tools.mjs";
 import { readSession } from "./session-copy.mjs";
 
 // The business analyst's agent_type, which agent-tools.mjs holds once setup has finished in its folder.
@@ -40,10 +43,50 @@ export function reply(input) {
   return readSession(input.transcript_path).turns.filter(turn => turn.who === "Agent").at(-1)?.text ?? "";
 }
 
-/** The hook's answer for one input: the block with its reason, or null when the reply goes ahead. */
-export function decide(input) {
+export const WRAP_UP = "mcp__ccd_turn__wrap_up";
+export const CARD_REASON = `You showed a question card with show_card, and asked its question nowhere. Ask it word for word with ${WRAP_UP}, ` +
+  "as the turn's one question, and leave it out of the reply.";
+
+/** The transcript's lines since the person's last message: a user line with text of its own, not a tool's result. */
+function turnLines(text) {
+  const parsed = [];
+  for (const line of String(text ?? "").split("\n")) { try { if (line.trim()) parsed.push(JSON.parse(line)); } catch {} }
+  const personal = (l) => l?.type === "user" && !l.isMeta && (typeof l.message?.content === "string"
+    || (Array.isArray(l.message?.content) && l.message.content.some((b) => b?.type === "text") && !l.message.content.some((b) => b?.type === "tool_result")));
+  let from = 0;
+  parsed.forEach((l, i) => { if (personal(l)) from = i + 1; });
+  return parsed.slice(from);
+}
+
+/** Whether a call in the turn whose name and input pass the test was carried out: its result is there, and no refusal. */
+function carried(lines, test) {
+  const ids = lines.filter((l) => l.type === "assistant").flatMap((l) => Array.isArray(l.message?.content) ? l.message.content : [])
+    .filter((b) => b?.type === "tool_use" && test(String(b.name ?? ""), b.input ?? {})).map((b) => b.id);
+  return lines.filter((l) => l.type === "user").flatMap((l) => Array.isArray(l.message?.content) ? l.message.content : [])
+    .some((b) => b?.type === "tool_result" && ids.includes(b.tool_use_id) && !b.is_error);
+}
+
+/** Whether the turn drew a question card and asked no question in the next-step box, in a session that has the box. */
+export function cardUnasked(text) {
+  if (!String(text ?? "").includes(`"name":"${WRAP_UP}"`)) return false;
+  const lines = turnLines(text);
+  // Only Real Agent's connector's show_card, known by its own tools in the session's tool list: another connector may
+  // have a tool of that name.
+  const realAgent = (name) => {
+    const server = /^mcp__(.+)__show_card$/.exec(name)?.[1];
+    return !!server && REAL_AGENT_LISTED.every((t) => text.includes(`"mcp__${server}__${t}"`));
+  };
+  return carried(lines, (name, input) => realAgent(name) && input.kind === "question") && !carried(lines, (name) => name === WRAP_UP);
+}
+
+/** The hook's answer for one input: the block with its reason, or null when the reply goes ahead. The transcript's text
+ * is read from transcript_path unless given. */
+export function decide(input, transcript) {
   if (!KEPT.includes(input?.agent_type) || input?.stop_hook_active) return null;
-  return questions(reply(input)) > 1 ? { decision: "block", reason: REASON } : null;
+  if (questions(reply(input)) > 1) return { decision: "block", reason: REASON };
+  let text = transcript;
+  if (text === undefined && input?.transcript_path) { try { text = readFileSync(input.transcript_path, "utf8"); } catch { text = ""; } }
+  return cardUnasked(text) ? { decision: "block", reason: CARD_REASON } : null;
 }
 
 const real = file => { try { return realpathSync(file); } catch { return file; } };

@@ -1,0 +1,12 @@
+{
+  "name": "whatsapp",
+  "description": "Real Agent's WhatsApp plugin. It reads your WhatsApp messages and saves each chat you choose in your private scope in your firm's Real Agent knowledge base, the organisational knowledge base (OKB), so Claude finds them through its file search. It links as a device by a code you type on your phone, and never sends, replies, reacts or marks a message read, because Meta bans numbers that send automated messages.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Real Agent"
+  },
+  "license": "MIT",
+  "dependencies": [
+    "knowledge-base"
+  ]
+}

@@ -16,8 +16,8 @@
 # --folder names another, signs in as --email, and runs real-agent sync, which installs the firm's own release of its
 # plugins in place of the public copy.
 #
-# --owner is the firm's owner's first run, before the firm has a Supabase project. real-agent setup --owner --folder-only makes the folder
-# and names the business analyst, business-analyst:business-analyst, as its agent, and neither signs in nor runs
+# --owner is the firm's owner's first run, before the firm has a Supabase project. real-agent setup --owner --folder-only makes the folder,
+# %USERPROFILE%\real-agent-admin unless --folder names another, the owner's setup folder, and names the business analyst, business-analyst:business-analyst, as its agent, and neither signs in nor runs
 # real-agent sync. It ends: "Start a new Code session on <folder>, and type: Set up Real Agent".
 #
 # This script never asks for or keeps a password. real-agent setup's sign-in asks for the person's password at its own
@@ -56,7 +56,8 @@ if ($Owner) {
   Write-Host "The firm's owner, before the firm has a project, gives --owner instead."
   Write-Host $Usage; exit 2
 }
-if (-not $Folder -or $Folder.StartsWith('-')) { $Folder = Join-Path $HOME 'real-agent' }
+# The owner's folder is their setup folder, ~/real-agent-admin: setup makes their work folder, ~/real-agent, beside it.
+if (-not $Folder -or $Folder.StartsWith('-')) { $Folder = Join-Path $HOME $(if ($Owner) { 'real-agent-admin' } else { 'real-agent' }) }
 
 # The name of Real Agent's marketplace in Claude Code, which each plugin's id ends with.
 $MarketplaceName = 'real-agent'

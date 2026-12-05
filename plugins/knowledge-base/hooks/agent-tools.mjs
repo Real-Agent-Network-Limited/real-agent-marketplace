@@ -24,7 +24,9 @@
 // connector's, before any call to it. The marks a Supabase tool's call puts on its id stay.
 //
 // Every agent and session is refused the calls loginCall names, which open or save a shared login's password, and the
-// calls connectorWriteCall names, which only Real Agent's connector makes for its system connectors.
+// calls connectorWriteCall names, which only Real Agent's connector makes for its system connectors, and the call
+// sourcesCardCall names, which only the sources card makes, and the calls to okb-mail mailCall names, which only Real
+// Agent's connector makes.
 //
 // The hook changes no call's input.
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -38,7 +40,7 @@ import { fileURLToPath } from "node:url";
 export const SERVER = "plugin_knowledge-base_kb";
 export const OKB = ["whoami", "rpc", "call_function", "upload_file", "list_files", "download_file", "read_file",
   "draw_graph", "draw_search", "draw_board", "draw_state_machine", "state_machine_payload", "draw_reference", "draw_sop", "report_page", "print_pdf",
-  "embed_pictures", "check_text", "fit_stack", "fill_routine", "fill_master_lists", "update_plugins", "embed_files", "check_plugins", "copy_to_agent_folder", "create_workbook", "edit_workbook", "copy_samples", "check_embedding", "run_code",
+  "embed_pictures", "check_text", "fit_stack", "fill_routine", "fill_master_lists", "update_plugins", "embed_files", "work_jobs", "export_records", "mail_download_attachment", "watch_folders", "to_parquet", "query_copies", "check_plugins", "copy_to_agent_folder", "create_workbook", "edit_workbook", "copy_samples", "check_embedding", "run_code",
   "invite_person", "system", "connect", "master_load"];
 // The okb tools only the business analyst, the administrators' agent, uses: invite_person, which adds a person through the
 // okb-invite hosted function, and connect, which opens the page where an administrator connects a system's account.
@@ -239,7 +241,7 @@ export const REAL_AGENT = ["show_home", "show_approval", "show_graph_reader", "s
 // reached through card_call or called by its own name.
 // The list holds every tool the connector registers with appTool, in any file of workers/connector/src, and hook.test.mjs
 // checks it against that file.
-export const CARD_ONLY = ["card_page", "card_call", "billing_portal", "card_state", "save_version", "home_state", "task_list", "task_save", "task_open", "task_state", "run_call", "card_find_records", "card_record", "graph_reader_save", "graph_reader_off",
+export const CARD_ONLY = ["card_page", "card_call", "billing_portal", "card_state", "save_version", "home_state", "task_list", "task_save", "task_open", "task_state", "run_call", "card_find_records", "card_record", "graph_reader_save", "graph_reader_off", "card_entity", "card_entity_activity", "sources_setup_save", "sources_off", "sources_feed_save", "sources_feed_remove", "sources_alert_save", "sources_alert_remove", "mail_setup_save", "mail_watch_set",
   "logins_list", "login_open", "login_save", "login_remove", "vault_call", "login_pass", "connector_secret_save",
   "slack_connections", "slack_connect_link", "slack_disconnect", "slack_bot_link"];
 // Real Agent's connector's record, file, routine and skill tools and the records card. The connector serves Real Agent's
@@ -249,7 +251,8 @@ export const CARD_ONLY = ["card_page", "card_call", "billing_portal", "card_stat
 // session knows as Real Agent's connector: one its tool list shows with REAL_AGENT_LISTED, or one an earlier call reached
 // one of Real Agent's own tools on. On any other server it follows the rule for any connector.
 export const CONNECTOR_OWN = ["okb_list_files", "okb_file_search", "okb_file_link", "okb_file_upload_link", "okb_guide", "okb_help", "okb_routines", "okb_routine", "okb_show_records"];
-export const CONNECTOR_SHARED = ["okb", "read_skill", "check_text"];
+// show_help and show_card are the help card's and the question card's: another connector may have a tool of either name too.
+export const CONNECTOR_SHARED = ["okb", "read_skill", "check_text", "show_help", "show_card"];
 export const CONNECTOR_TOOLS = [...CONNECTOR_SHARED, ...CONNECTOR_OWN];
 /** The tools a server's tool list holds that make it Real Agent's connector. */
 export const REAL_AGENT_LISTED = ["show_home", "okb_routines", "read_skill"];
@@ -264,7 +267,42 @@ export const REAL_AGENT_LISTED = ["show_home", "okb_routines", "read_skill"];
 export const LOGIN_REFUSED = "A shared login's password is opened, typed and generated on the Login card alone. Show the Login card with Real Agent's connector's show_logins.";
 const LOGIN_FUNCTIONS = ["okb_open_login", "okb_save_login"];
 const LOGIN_TOOLS = ["login_open", "login_save", "vault_call", "login_pass"];
-export const LOGIN_TEXT = /okb_(open|save)_login|login_(open|save)|decrypted_secret|vault\.|vault_for|vault_call|okb_private\.vault_/i;
+// LOGIN_TEXT also names any table or function in Vault's schema: vault, then a full stop, then a name, with any spaces
+// or double quotes about the full stop, and any identifier written with Unicode escapes, U&"...", which could spell one.
+// A comment can stand between vault and its name only straight after vault or its full stop, so vault followed there by
+// /* or -- is refused as written. It is a deny filter, so a sentence that ends in the word vault is refused too. Only a
+// link to a .md file is let through, since Vault has nothing named md.
+export const LOGIN_TEXT = /okb_(open|save)_login|login_(open|save)|decrypted_secret|_crypto_aead|vault_for|vault_call|okb_private\.vault_|\bvault\b"?\s*\.\s*(?:u&)?"?(?!md\b)[a-z_\\]|\bvault\b"?\s*(?:\.\s*)?(?:\/\*|--)|\bu&"/i;
+
+/** SQL's comments taken out as Postgres reads them: block comments nest, and a line comment ends at \r or \n. An
+ * unclosed comment runs to the end. Each comment becomes one space. */
+export function withoutComments(s) {
+  let out = "", i = 0;
+  while (i < s.length) {
+    if (s.startsWith("/*", i)) {
+      let depth = 1;
+      i += 2;
+      while (i < s.length && depth > 0) {
+        if (s.startsWith("/*", i)) { depth++; i += 2; }
+        else if (s.startsWith("*/", i)) { depth--; i += 2; }
+        else i++;
+      }
+      out += " ";
+    } else if (s.startsWith("--", i)) {
+      while (i < s.length && s[i] !== "\n" && s[i] !== "\r") i++;
+      out += " ";
+    } else out += s[i++];
+  }
+  return out;
+}
+
+/** Whether a text names a route: as given, again without SQL's comments and double quotes, and again with all
+ * punctuation but the full stop made spaces, so a quoted or commented name is refused however the database reads it. */
+export function namesLogin(text) {
+  const s = String(text ?? ""), bare = withoutComments(s);
+  return [s, bare.replaceAll('"', ""), bare.replace(/[^\p{L}\p{N}_.&\\]+/gu, " ")].some(t => LOGIN_TEXT.test(t));
+}
+
 export function loginCall(server, tool, input = {}) {
   const fn = String(input?.function ?? "").trim().toLowerCase().replace(/^"?okb"?\./, "").replaceAll('"', "");
   const plugin = server === SERVER || server === "plugin_supabase_supabase";
@@ -272,9 +310,9 @@ export function loginCall(server, tool, input = {}) {
   if (plugin && tool === "call_function" && /login_open|login_save|vault_call|login_pass|card_call/.test(JSON.stringify(input?.body ?? null))) return true;
   if (server && tool === "okb" && LOGIN_FUNCTIONS.includes(fn)) return true;
   if (server && (LOGIN_TOOLS.includes(tool) || (tool === "card_call" && LOGIN_TOOLS.includes(input?.name)))) return true;
-  if (!server && ["Bash", "PowerShell"].includes(tool)) return LOGIN_TEXT.test(String(input?.command ?? ""));
-  if (["execute_sql", "apply_migration"].includes(tool)) return LOGIN_TEXT.test(String(input?.query ?? ""));
-  if (!server && ["Agent", "Task"].includes(tool)) return LOGIN_TEXT.test(String(input?.prompt ?? ""));
+  if (!server && ["Bash", "PowerShell"].includes(tool)) return namesLogin(input?.command);
+  if (["execute_sql", "apply_migration"].includes(tool)) return namesLogin(input?.query);
+  if (!server && ["Agent", "Task"].includes(tool)) return namesLogin(input?.prompt);
   return false;
 }
 
@@ -286,6 +324,39 @@ export const CONNECTOR_WRITE_REFUSED = "Only Real Agent's connector keeps a syst
 export function connectorWriteCall(server, tool, input = {}) {
   const plugin = server === SERVER || server === "plugin_supabase_supabase";
   return plugin && tool === "rpc" && CONNECTOR_WRITE_FUNCTIONS.includes(String(input?.function ?? "").trim());
+}
+
+// okb_set_source_hosted, which turns a source's hosted pulls on, so its key goes to the apis its record holds. Only the
+// sources card calls it, after the administrator has seen those apis, so every agent and session is refused it through
+// the knowledge-base plugin's and the supabase plugin's rpc and call_function, and in a command, a query or an agent's
+// prompt, as loginCall refuses a login's. The name is read as loginCall reads one: any case, with okb. and quotes.
+export const SOURCES_CARD_REFUSED = "Only the sources card turns a source's hosted pulls on or off. Show it with show_sources_setup, and end the turn.";
+export const SOURCES_CARD_TEXT = /okb_set_source_hosted/i;
+export function sourcesCardCall(server, tool, input = {}) {
+  const fn = String(input?.function ?? "").trim().toLowerCase().replace(/^"?okb"?\./, "").replaceAll('"', "");
+  const plugin = server === SERVER || server === "plugin_supabase_supabase";
+  if (plugin && tool === "rpc" && fn === "okb_set_source_hosted") return true;
+  if (plugin && tool === "call_function") return SOURCES_CARD_TEXT.test(JSON.stringify(input?.body ?? null));
+  if (!server && ["Bash", "PowerShell"].includes(tool)) return SOURCES_CARD_TEXT.test(String(input?.command ?? ""));
+  if (["execute_sql", "apply_migration"].includes(tool)) return SOURCES_CARD_TEXT.test(String(input?.query ?? ""));
+  if (!server && ["Agent", "Task"].includes(tool)) return SOURCES_CARD_TEXT.test(String(input?.prompt ?? ""));
+  return false;
+}
+
+// The firm's okb-mail hosted function, which reads, sends, replies to and deletes a mailbox's email, keeps its signature
+// and saves its attachments. Each of its changes runs from Real Agent's approval card alone, and its key from the mail
+// setup card alone, so every agent and session is refused a call to it through the knowledge-base plugin's and the
+// supabase plugin's call_function, and its address in a command or an agent's prompt. The plugin's own
+// mail_download_attachment calls it without the hook. A command naming okb-mail otherwise, such as real-agent redeploy
+// okb-mail, goes ahead.
+export const MAIL_CARD_REFUSED = "Only Real Agent's connector calls okb-mail: read mail with its mail_ tools, and send, reply, delete or change a signature from the approval card it shows. Download an attachment with mail_download_attachment.";
+export const MAIL_TEXT = /functions\/+v1\/+okb-mail|["']?name["']?\s*[:=]\s*["']?\/*okb-mail\b/i;
+export function mailCall(server, tool, input = {}) {
+  const plugin = server === SERVER || server === "plugin_supabase_supabase";
+  if (plugin && tool === "call_function") return /okb-mail/i.test(String(input?.name ?? ""));
+  if (!server && ["Bash", "PowerShell"].includes(tool)) return MAIL_TEXT.test(String(input?.command ?? ""));
+  if (!server && ["Agent", "Task"].includes(tool)) return MAIL_TEXT.test(String(input?.prompt ?? ""));
+  return false;
 }
 
 /** Whether the tool, exactly mcp__<server>__<tool>, is one of Real Agent's connector's: a card or one of its own record,
@@ -657,6 +728,8 @@ if (argv[1] && real(fileURLToPath(import.meta.url)) === real(argv[1])) {
     if (who && (tool === "Write" || tool === "Edit") && settingsWrite(call?.tool_input?.file_path)) deny(`The ${who} ${SETTINGS_WRITE_REFUSED}`);
     if (loginCall(server, server ? name : tool, call?.tool_input)) deny(LOGIN_REFUSED);
     if (connectorWriteCall(server, server ? name : tool, call?.tool_input)) deny(CONNECTOR_WRITE_REFUSED);
+    if (sourcesCardCall(server, server ? name : tool, call?.tool_input)) deny(SOURCES_CARD_REFUSED);
+    if (mailCall(server, server ? name : tool, call?.tool_input)) deny(MAIL_CARD_REFUSED);
     // Both agents' calls mark a desktop id as Supabase's, and both are held by the marks. Only the assistant
     // is asked to agree to a connector.
     const marking = AGENTS[call?.agent_type] && tool.startsWith("mcp__") ? connectorState(call?.session_id ?? "none") : null;
@@ -714,6 +787,10 @@ if (argv[1] && real(fileURLToPath(import.meta.url)) === real(argv[1])) {
       const folders = addedFolders(call?.transcript_path);
       for (const folder of new Set([call?.cwd, env.CLAUDE_PROJECT_DIR].filter(f => typeof f === "string" && isAbsolute(f)))) saveSessionFolders(folder, folders);
     }
+    // watch_folders' add sends a folder's files to OKB after each turn from then on, so it runs only after the person's yes,
+    // given here, whatever agent or session asks. list and remove run as they are.
+    if (server === SERVER && name === "watch_folders" && call?.tool_input?.action === "add")
+      ask(`Add ${JSON.stringify(String(call.tool_input.path ?? ""))} to your watched folders${call.tool_input.label ? `, as ${JSON.stringify(String(call.tool_input.label))}` : ""}? From now on, after each turn, its documents are sent to your own private scope in the knowledge base. Allow it to add the folder.`);
     if (tool === START_SESSION && who)
       ask(`Your ${who} asks to start a new session on ${startSessionFolder(call?.tool_input)}, with this first message, in full: ${JSON.stringify(call.tool_input.prompt)}. Allow it to start that session.`);
     process.exit(0);

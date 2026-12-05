@@ -2,10 +2,10 @@
 // whether `real-agent setup` made it, the agent and account its earlier sessions had, and the last lines of its
 // upload-problems.log. A folder that lost its actor file or agent setting, as after a reinstall, is connected again with
 // the actor skill's "Connect a folder again" command. It reads and changes nothing in OKB.
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { readActor } from "./actor-file.mjs";
+import { readActor, readActorFile } from "./actor-file.mjs";
 import { accountEmail, PROJECT_REF } from "./session.mjs";
 import { shellQuote } from "./shell-quote.mjs";
 
@@ -26,6 +26,58 @@ export function agentSetting(folder) {
     const agent = JSON.parse(readFileSync(join(folder, ".claude", "settings.json"), "utf-8"))?.agent;
     return typeof agent === "string" && agent.trim() ? agent.trim() : null;
   } catch { return null; }
+}
+
+// The owner's two folders, both signed in as them: the setup folder, whose agent is the business analyst, for setup and
+// administration, and the work folder, whose agent is the assistant, for routines and records. A new owner's setup folder
+// is ~/real-agent-admin and their work folder ~/real-agent. An owner set up before keeps ~/real-agent as the setup folder,
+// and their work folder is ~/real-agent-work.
+export const SETUP_AGENT = "business-analyst:business-analyst";
+export const WORK_AGENT = "assistant:assistant";
+export const WORK_FOLDERS = ["real-agent", "real-agent-work"];
+
+const pathOf = path => real(path) ?? path;
+
+/** True when the folder is the person's work folder: signed in as them on the project, with the assistant. */
+export function isWorkFolder(folder, ref, email) {
+  const actor = readActorFile(folder);
+  return Boolean(actor?.ok && actor.value.project_ref === ref && actor.value.auth_email === email && agentSetting(folder) === WORK_AGENT);
+}
+
+/**
+ * Where the owner's work folder goes, beside their setup folder: ~/real-agent, or ~/real-agent-work when ~/real-agent is
+ * the setup folder or another folder. `{ folder, there }` names it, with `there` true when it is already their work
+ * folder, and null when both places hold other folders. An existing folder is never taken over.
+ */
+export function chooseWorkFolder(setupFolder, ref, email, home = homedir()) {
+  const setupPath = pathOf(setupFolder);
+  const places = WORK_FOLDERS.map(name => join(home, name)).filter(path => !samePath(pathOf(path), setupPath));
+  const there = places.find(path => existsSync(path) && isWorkFolder(path, ref, email));
+  if (there) return { folder: there, there: true };
+  const free = places.find(path => !existsSync(path));
+  return free ? { folder: free, there: false } : null;
+}
+
+/** The person's setup folder, a folder directly in the home folder whose agent is the business analyst, signed in as
+ * them on the project, or null. ~/real-agent-admin comes first. */
+export function findSetupFolder(ref, email, home = homedir()) {
+  let names = [];
+  try { names = readdirSync(home).sort((a, b) => (b === "real-agent-admin") - (a === "real-agent-admin") || a.localeCompare(b)); } catch { return null; }
+  for (const name of names) {
+    const path = join(home, name);
+    if (!isDir(path) || agentSetting(path) !== SETUP_AGENT) continue;
+    const actor = readActorFile(path);
+    if (actor?.ok && actor.value.project_ref === ref && actor.value.auth_email === email) return pathOf(path);
+  }
+  return null;
+}
+
+/** The command that makes the work folder from the setup folder, for the person's shell. */
+function workFolderCommand(setupFolder, platform) {
+  const q = shellQuote(platform);
+  return platform === "win32"
+    ? `node "$env:USERPROFILE\\.claude\\plugins\\marketplaces\\real-agent\\plugins\\knowledge-base\\cli\\real-agent.mjs" setup --work-folder --folder ${q(setupFolder)}`
+    : `node ~/.claude/plugins/marketplaces/real-agent/plugins/knowledge-base/cli/real-agent.mjs setup --work-folder --folder ${q(setupFolder)}`;
 }
 
 /** True for a folder `real-agent setup` made: a sessions folder with `.uploaded.json` or a session copy in it, or an uploads
@@ -189,7 +241,7 @@ export function reconnectCommand(folder, { setting = null, earlier, configDir, p
  * folder setup made also gives the agent and account its earlier sessions had, and the command that connects it
  * again. Null with no session folder.
  */
-export function sessionFolderStatus(session, { agentFolders = [], configDir = configFolder(), platform = process.platform } = {}) {
+export function sessionFolderStatus(session, { agentFolders = [], configDir = configFolder(), platform = process.platform, home = homedir() } = {}) {
   const path = session && real(session);
   if (!path || !isDir(path)) return null;
   const actor = readActor(path);
@@ -209,6 +261,20 @@ export function sessionFolderStatus(session, { agentFolders = [], configDir = co
   if (!status.connected && status.madeBySetup) {
     status.earlier = earlierSessions(path, configDir);
     status.reconnect = reconnectCommand(path, { setting: agent, earlier: status.earlier, configDir, platform });
+  }
+  // The owner's other folder: from the setup folder, the work folder, and the command that makes it when it is not made
+  // yet, with a null path when both its places hold other folders; from a work folder, the person's setup folder, only
+  // when they have one, so a member of staff's folder gives none.
+  if (actor?.ok) {
+    const { project_ref: ref, auth_email: email } = actor.value;
+    if (agent === SETUP_AGENT) {
+      const work = chooseWorkFolder(path, ref, email, home);
+      status.workFolder = !work ? { path: null, made: false } : work.there ? { path: pathOf(work.folder), made: true }
+        : { path: work.folder, made: false, command: workFolderCommand(path, platform) };
+    } else if (agent === WORK_AGENT) {
+      const setup = findSetupFolder(ref, email, home);
+      if (setup) status.setupFolder = setup;
+    }
   }
   status.uploadProblems = uploadProblems(path);
   return status;

@@ -1,0 +1,176 @@
+<style>
+.ms { display: grid; gap: 12px; padding: 6px 0 12px; font-size: 14px; line-height: 1.45; color: var(--brand-ink); min-width: 0; }
+.ms * { box-sizing: border-box; }
+.ms button, .ms input, .ms textarea { font: inherit; }
+.ms-lead, .ms p { margin: 0; }
+.ms-form { display: grid; gap: 10px; }
+.ms-form[hidden], .ms-status[hidden], .ms-form .bp-btn[hidden] { display: none; }
+.ms-form label { display: grid; gap: 3px; font-size: 13px; color: var(--brand-muted); }
+.ms-form input, .ms-form textarea { padding: 5px 8px; border: 1px solid var(--brand-rule); border-radius: 0; background: transparent; color: var(--brand-ink); min-width: 0; }
+.ms-form input:focus-visible, .ms-form textarea:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 1px; }
+.ms-form .bp-btn { justify-self: start; }
+.ms-status { display: grid; gap: 8px; padding: 12px 14px; background: var(--brand-surface); border-left: 3px solid var(--brand-rule); }
+.ms-status.on { border-left-color: var(--brand-accent); }
+.ms-status b { font: 700 18px/1.2 var(--brand-heading-font); overflow-wrap: anywhere; }
+.ms-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+/* A switch: a button with role="switch" and aria-checked, a square track with a square knob, and its label beside it. Off, the
+   track is a rule's grey; on, it is lime with the knob in ink, as lime is only ever a fill behind ink. */
+.ms-switch { display: inline-flex; align-items: center; gap: 10px; padding: 2px 0; border: 0; background: transparent; color: var(--brand-ink); cursor: pointer; text-align: left; justify-self: start; }
+.ms-switch:disabled { opacity: .5; cursor: default; }
+.ms-switch-track { position: relative; flex: none; width: 38px; height: 20px; border: 1px solid var(--brand-ink); background: var(--brand-rule); transition: background .15s; }
+.ms-switch-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; background: var(--brand-paper); border: 1px solid var(--brand-ink); transition: left .15s, background .15s; }
+.ms-switch[aria-checked="true"] .ms-switch-track { background: var(--brand-accent); }
+.ms-switch[aria-checked="true"] .ms-switch-track::after { left: 20px; background: var(--brand-on-accent); border-color: var(--brand-on-accent); }
+.ms-switch:focus-visible .ms-switch-track { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .ms-switch-track, .ms-switch-track::after { transition: none; } }
+#ms-said:empty, #ms-watch-said:empty { display: none; }
+</style>
+<section class="ms">
+  <div class="bp-head" data-brand-logo><h2>Mailbox</h2></div>
+  <p class="ms-lead bp-sub">Claude reads this mailbox through your firm's own project. It drafts as you ask, and sends, moves to Trash or saves only what you approve on the approval card. Type the password here, not in the chat.</p>
+  <div class="ms-status" id="ms-status" hidden>
+    <p><b id="ms-status-name"></b> <span class="bp-sub" id="ms-status-address"></span></p>
+    <button class="ms-switch" id="ms-watch" type="button" role="switch" aria-checked="false"><span class="ms-switch-track" aria-hidden="true"></span><span>Keep this mailbox current</span></button>
+    <p class="bp-sub">Your project copies new mail every 5 minutes, without your computer: each message's sender, recipients, subject, date and text, in a scope of its own that only those you give a grant read.</p>
+    <p id="ms-watch-said" aria-live="polite"></p>
+    <div class="ms-buttons"><button class="bp-btn" id="ms-edit" type="button">Edit settings</button></div>
+  </div>
+  <form class="ms-form" id="ms-form" autocomplete="off">
+    <label>Name: a short name for this mailbox, such as office, in lowercase letters, digits and _
+      <input id="ms-name" autocapitalize="off" spellcheck="false" required pattern="[a-z0-9][a-z0-9_]{0,39}"></label>
+    <label>Username: usually your whole email address
+      <input id="ms-username" autocapitalize="off" spellcheck="false" required></label>
+    <label>From address: the address your email is sent from, when it isn't the username
+      <input id="ms-address" autocapitalize="off" spellcheck="false"></label>
+    <label>IMAP host: your provider's mail server for reading, such as imap.fastmail.com
+      <input id="ms-host" autocapitalize="off" spellcheck="false" required></label>
+    <label>IMAP port: 993 unless your provider gives another
+      <input id="ms-port" inputmode="numeric" value="993" required></label>
+    <label>SMTP host: your provider's mail server for sending, such as smtp.fastmail.com. Leave it empty to draft without sending
+      <input id="ms-smtp-host" autocapitalize="off" spellcheck="false"></label>
+    <label>SMTP port: 465, or 587 if your provider gives that
+      <input id="ms-smtp-port" inputmode="numeric" value="465"></label>
+    <label>Signature: put under each email Claude writes
+      <textarea id="ms-signature" rows="3"></textarea></label>
+    <label>Password: an app password, if your provider has them, made in its settings
+      <input id="ms-password" type="password" autocomplete="new-password" spellcheck="false" required></label>
+    <button class="bp-btn main" id="ms-save" type="submit">Save</button>
+  </form>
+  <p id="ms-said" aria-live="polite"></p>
+</section>
+<script>
+// The mail setup card: an administrator types a mailbox's settings and password, and Save calls mail_setup_save, which has
+// the firm's own okb-mail sign in to the IMAP server, and to the SMTP server when one is given, and save the mailbox only if
+// that works. The card shows connected, or what went wrong. The reading server is filled in from the domain of the address
+// typed, and the sending server from the reading server, as long as no host of the person's own is typed. A mailbox already
+// saved opens on a status block, with its form closed behind Edit settings, and the Keep this mailbox current switch calls
+// mail_watch_set, which keeps the mailbox current, or stops. Both send the pass show_mail_setup gave the card in its
+// result's _meta, which the model never sees. The password never goes to Claude. The shell gives it callTool and onNotice,
+// and the kit esc and textOf.
+var READING = {
+  "icloud.com": "imap.mail.me.com", "me.com": "imap.mail.me.com", "mac.com": "imap.mail.me.com", "yahoo.com": "imap.mail.yahoo.com",
+  "aol.com": "imap.aol.com", "gmx.com": "imap.gmx.com", "gmx.net": "imap.gmx.net", "gmx.de": "imap.gmx.net", "mail.com": "imap.mail.com",
+  "web.de": "imap.web.de", "zoho.com": "imap.zoho.com", "zoho.eu": "imap.zoho.eu", "fastmail.com": "imap.fastmail.com",
+  "yandex.com": "imap.yandex.com", "startmail.com": "imap.startmail.com"
+};
+// Each provider's sending server and port, by its reading server.
+var SENDING = {
+  "imap.mail.me.com": ["smtp.mail.me.com", 587], "imap.mail.yahoo.com": ["smtp.mail.yahoo.com", 465], "imap.aol.com": ["smtp.aol.com", 465],
+  "imap.gmx.com": ["mail.gmx.com", 587], "imap.gmx.net": ["mail.gmx.net", 587], "imap.mail.com": ["smtp.mail.com", 587],
+  "imap.web.de": ["smtp.web.de", 587], "imap.zoho.com": ["smtp.zoho.com", 465], "imap.zoho.eu": ["smtp.zoho.eu", 465],
+  "imap.fastmail.com": ["smtp.fastmail.com", 465], "imap.yandex.com": ["smtp.yandex.com", 465],
+  "imap.startmail.com": ["smtp.startmail.com", 465], "mail.privateemail.com": ["mail.privateemail.com", 465]
+};
+var typed = { "ms-host": false, "ms-smtp-host": false, "ms-smtp-port": false };
+var SAVED = "", PASS = "", ADDRESS = "", WATCH = false;
+function $(id) { return document.getElementById(id); }
+function fill(id, v) { if (v != null && v !== "") $(id).value = String(v); }
+function say(text, refused) { var p = $("ms-said"); p.className = refused ? "bp-refused" : "bp-sub"; p.textContent = text; }
+function withPass(args) { if (PASS) args.pass = PASS; return args; }
+function provide() {
+  var address = ($("ms-address").value.trim() || $("ms-username").value.trim()).toLowerCase();
+  var reading = READING[address.split("@")[1] || ""];
+  if (reading && !typed["ms-host"]) $("ms-host").value = reading;
+  var sending = SENDING[$("ms-host").value.trim().toLowerCase()];
+  if (!sending) return;
+  if (!typed["ms-smtp-host"]) $("ms-smtp-host").value = sending[0];
+  if (!typed["ms-smtp-port"]) $("ms-smtp-port").value = String(sending[1]);
+}
+Object.keys(typed).forEach(function (id) { $(id).addEventListener("input", function () { typed[id] = true; }); });
+$("ms-username").addEventListener("input", provide);
+$("ms-address").addEventListener("input", provide);
+$("ms-host").addEventListener("input", provide);
+
+function showStatus() {
+  $("ms-status").hidden = false;
+  $("ms-status").className = "ms-status" + (WATCH ? " on" : "");
+  $("ms-status-name").textContent = SAVED;
+  $("ms-status-address").textContent = ADDRESS;
+  $("ms-watch").setAttribute("aria-checked", WATCH ? "true" : "false");
+}
+
+$("ms-form").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var port = Number($("ms-port").value.trim());
+  var smtpPort = Number($("ms-smtp-port").value.trim() || "465");
+  var args = withPass({
+    name: $("ms-name").value.trim().toLowerCase(), host: $("ms-host").value.trim(), port: isFinite(port) ? port : 0,
+    username: $("ms-username").value.trim(), password: $("ms-password").value,
+    address: $("ms-address").value.trim(), smtp_host: $("ms-smtp-host").value.trim(),
+    smtp_port: isFinite(smtpPort) ? smtpPort : 0, signature: $("ms-signature").value
+  });
+  $("ms-save").disabled = true;
+  say("Signing in to the mailbox…", false);
+  callTool("mail_setup_save", args, "save").then(function (r) {
+    $("ms-password").value = "";
+    if (r && !r.isError) {
+      SAVED = args.name; ADDRESS = args.address || args.username;
+      $("ms-form").hidden = true; $("ms-edit").hidden = false;
+      showStatus(); say("Connected. Tell Claude the mailbox is set up.", false);
+    } else say("Not saved: " + (textOf(r) || "Real Agent's connector gave nothing back."), true);
+  }, function (err) { $("ms-password").value = ""; say("Not saved: " + (err && err.message || err), true); }).then(function () { $("ms-save").disabled = false; });
+});
+$("ms-edit").addEventListener("click", function () { $("ms-form").hidden = false; $("ms-edit").hidden = true; $("ms-password").focus(); });
+$("ms-watch").addEventListener("click", function () {
+  var btn = $("ms-watch"), on = !WATCH, p = $("ms-watch-said");
+  btn.disabled = true;
+  p.className = "bp-sub"; p.textContent = on ? "Turning it on…" : "Turning it off…";
+  callTool("mail_watch_set", withPass({ name: SAVED, on: on }), on ? "watch-on" : "watch-off").then(function (r) {
+    if (r && !r.isError) {
+      WATCH = on; showStatus();
+      p.textContent = on ? "Your project keeps this mailbox current. Its first copy comes within 5 minutes." : "Your project no longer copies this mailbox. Its copies stay.";
+    } else { p.className = "bp-refused"; p.textContent = "Not changed: " + (textOf(r) || "Real Agent's connector gave nothing back."); }
+  }, function (err) { p.className = "bp-refused"; p.textContent = "Not changed: " + (err && err.message || err); }).then(function () { btn.disabled = false; });
+});
+
+var begun = false;
+onNotice["ui/notifications/tool-result"] = function (p) {
+  if (begun) return;
+  begun = true;
+  if (p.isError) { $("ms-form").hidden = true; say(textOf(p), true); return; }
+  PASS = (p._meta && typeof p._meta.pass === "string") ? p._meta.pass : "";
+  var given = p.structuredContent || {};
+  fill("ms-name", given.name);
+  fill("ms-port", given.port);
+  fill("ms-username", given.username);
+  fill("ms-address", given.address);
+  fill("ms-signature", given.signature);
+  // A mailbox already set up: its saved servers, which the connector read from its row, not from the model. The saved
+  // servers stand, and a mailbox that only reads gets its provider's sending server from its reading server.
+  if (given.saved) {
+    SAVED = given.name || "";
+    ADDRESS = given.address || given.username || "";
+    WATCH = given.watch === true;
+    showStatus();
+    $("ms-form").hidden = true;
+    fill("ms-host", given.saved.host);
+    typed["ms-host"] = true;
+    if (given.saved.smtp_host) {
+      fill("ms-smtp-host", given.saved.smtp_host);
+      fill("ms-smtp-port", given.saved.smtp_port);
+      typed["ms-smtp-host"] = typed["ms-smtp-port"] = true;
+    }
+  } else $("ms-edit").hidden = true;
+  provide();
+};
+</script>

@@ -130,7 +130,7 @@ export const NATIVE_FILES = {
     "bin/napi-v6/linux/x64/libonnxruntime.so.1": "d8aff4aa8abee8fb2abb2f2f2459ffc94461e781e41b9f7c072829dd0d470221",
   },
 };
-const thisPlatform = () => `${process.platform}-${process.arch}`;
+export const thisPlatform = () => `${process.platform}-${process.arch}`;
 // The oldest Visual C++ runtime the Windows native build runs with: its DLLs are linked with MSVC 14.44, and an older
 // MSVCP140.dll ends the whole process on ONNX Runtime's first lock rather than throwing.
 export const VC_RUNTIME = [14, 44];

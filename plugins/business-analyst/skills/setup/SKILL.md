@@ -50,13 +50,15 @@ A step may tell the owner to start a new Code session on this folder and type so
 
 ## The folder
 
-Setup runs in the owner's folder alone: `~/real-agent`, which the owner's install made, or the folder the install named with `--folder`. That folder's settings name the business analyst, so `check_plugins` gives its `sessionFolder.agent` as `business-analyst:business-analyst`.
+Setup runs in the owner's setup folder alone. The owner's install and the website's steps make it as `~/real-agent-admin`, or the install as the folder it named with `--folder`. An earlier install made it as `~/real-agent`, and an owner set up before keeps it. That folder's settings name the business analyst, so `check_plugins` gives its `sessionFolder.agent` as `business-analyst:business-analyst`.
+
+Once the owner is signed in, setup also makes their work folder, whose agent is the assistant. It is signed in as them with the same sign-in, with no second password. It is `~/real-agent`, or `~/real-agent-work` when `~/real-agent` is the setup folder or another folder. The setup folder is for setup, staff, grants and approvals, and the work folder for routines and records, as every member of staff has. `check_plugins` gives the work folder as `sessionFolder.workFolder`. An owner set up before gets it with `real-agent setup --work-folder`, as section 4's step 4 says.
 
 When "Set up Real Agent", done or `/business-analyst:setup` arrives, the business analyst calls `check_plugins` first. When `sessionFolder` gives an `agent` other than `business-analyst:business-analyst`, the session is on another folder. The business analyst runs no step of setup there, and calls nothing else. It offers to start setup in the owner's folder, as the records skill's "Starting the next session" says. When `check_plugins` is missing or fails, the business analyst follows "From the website" step 1 instead.
 
 When `check_plugins` gives `sessionFolder.hasActorFile` true, the folder is already signed in, so setup has run there. The business analyst then goes straight to section 4's step 1. It runs no other step of setup, not the version check or the setup page.
 
-- The question is "Start setup in ~/real-agent?", with Yes and No. When the owner has named another folder for Real Agent, the question names that one. The knowledge-base plugin's hook starts a session only on a folder directly in the home folder. For any other folder, the business analyst gives the instruction below at once.
+- The question is "Start setup in <folder>?", with Yes and No, naming the owner's setup folder, such as `~/real-agent-admin`. A folder directly in the home folder whose agent is the business analyst and that holds no actor file is the owner's setup folder. When the owner has named another folder for Real Agent, the question names that one. The knowledge-base plugin's hook starts a session only on a folder directly in the home folder. For any other folder, the business analyst gives the instruction below at once.
 - On Yes, it calls `mcp__ccd_session__start_session` with `initiation` "user_asked", `cwd` the folder's full path, `use_worktree` false and `prompt` "/business-analyst:setup". The full path writes `~` out as the owner's home folder, the folder that holds the `.claude` folder this skill is installed in. Then it says "Setup has started in a new session on <folder>. Carry on there."
 - When another session started the business analyst, it cannot ask the owner itself. Its report says setup runs in <folder>. It asks that session to put the question to the owner with Yes and No, and on Yes to call `mcp__ccd_session__start_session` with the arguments above.
 - Where `mcp__ccd_session__start_session` is missing or refuses, or on No, it says "Setup runs in your Real Agent folder. Quit and reopen the Claude desktop app, start a new Code session on <folder>, and type: Set up Real Agent".
@@ -84,7 +86,7 @@ The owner's messages, in order, in a run with no failure:
 
 The setup command prints its own lines in the Terminal, and the owner reads them there. It prints one progress line per stage as it ends, such as "Building your Real Agent knowledge base: done." Its stages, in order, are "Creating your project in London", "Waiting for your project to be ready", "Keeping your short name, <slug>, with Real Agent", "Fetching Real Agent's hosted functions", "Building your Real Agent knowledge base", "Setting up file search", "Turning on the Data API", "Making you the administrator", "Checking everything works" and "Saving the setup record". The first is for a new project only. The wait starts with "Waiting for your project to be ready. This can take a few minutes." Then it prints the five lines of Real Agent's connector's settings, public sign-up off among them, and its summary.
 
-The summary starts "Real Agent is set up in <project>, and you are its administrator." It ends with the one step left and "Start a new Code session on <folder>, and type done there." The session that gave the command started before the owner's sign-in, so its knowledge-base plugin cannot see that sign-in.
+The summary starts "Real Agent is set up in <project>, and you are its administrator." Before it, the command prints one line naming the owner's two folders. The setup folder has the business analyst, for setup, staff, grants and approvals. The work folder has the assistant, for their routines and records. It ends with the one step left and "Start a new Code session on <folder>, and type done there." The session that gave the command started before the owner's sign-in, so its knowledge-base plugin cannot see that sign-in.
 
 When Real Agent's connector did not take Real Agent's invitation code, the command's summary gives it: "Real Agent's connector did not take its invitation code. Please email it to <Real Agent email>, so Real Agent can sign in: <code>." On the Free plan, it adds "Your Supabase plan is Free, which pauses a project nobody uses for a week. A paid plan keeps it running."
 
@@ -205,7 +207,7 @@ Claude Code updates Real Agent's plugins in the background only once automatic u
 
 8. **Sign the owner's folder in.**
    - **Person:** clicks **Run** on the command, and types the password they chose at its hidden prompt. Then they start a new Code session on this folder, and type done there.
-   - **Business analyst agent:** says "Last, sign this folder in as you. Click Run on the line below, and type the password you chose on the setup page when it asks. Then open a new Code session here, and type done." In a session with `mcp__ccd_session__start_session`, its last sentence is instead "Then type done here, and I'll start the new session for you." Below it, alone in a fenced code block tagged `bash`, goes the command. It writes in the project address, the publishable key and the email from the `done` step. It writes `<marketplace>` and `<folder>` in full, as in section 1. The folder stays the business analyst's. When the owner types done, section 4's step 1 checks the scopes, and its step 3 follows.
+   - **Business analyst agent:** says "Last, sign this folder in as you. Click Run on the line below, and type the password you chose on the setup page when it asks. Then open a new Code session here, and type done." In a session with `mcp__ccd_session__start_session`, its last sentence is instead "Then type done here, and I'll start the new session for you." Below it, alone in a fenced code block tagged `bash`, goes the command. It writes in the project address, the publishable key and the email from the `done` step. It writes `<marketplace>` and `<folder>` in full, as in section 1. The folder stays the business analyst's. The command then makes the owner's work folder beside it, signed in as them with the same sign-in, and prints both folders. When the owner types done, section 4's step 1 checks the scopes, and its step 3 follows.
 
      ```bash
      node "<marketplace>/plugins/knowledge-base/cli/real-agent.mjs" setup --folder "<folder>" --email <email> --url <project URL> --key <publishable key> --agent business-analyst:business-analyst
@@ -273,7 +275,7 @@ The owner's Auth user is their Supabase sign-in. The `okb-setup` hosted function
 ## 4. Finish
 
 1. **Check that it works.**
-   - **Person:** runs `health.sql` in the SQL Editor, and sees `ok` true. Under **Edge Functions**, sees the eleven functions, with JWT verification off for `okb-setup`, `file-search-worker`, `okb-join`, `slack-approve` and `graph-reader` alone.
+   - **Person:** runs `health.sql` in the SQL Editor, and sees `ok` true. Under **Edge Functions**, sees the sixteen functions, with JWT verification off for `okb-setup`, `file-search-worker`, `okb-join`, `slack-approve`, `graph-reader`, `source-pull`, `source-watch` and `source-alert` alone.
    - **Business analyst agent:** when the owner types done, or `/business-analyst:setup` arrives, in a session signed in as them, it calls `okb_get_scopes`. It must list `general`, `routines`, `reference` and `plugins`. Then it gives the summary "What the owner reads" gives. When done arrives in a session whose knowledge-base plugin has no sign-in, it has only `check_plugins` and the page tools. It takes done as the owner's yes, and calls `mcp__ccd_session__start_session` at once, with the arguments "The folder" gives and `/business-analyst:setup` as its first message. Claude Code's own prompt is then the one question. Where it cannot, it says "Start a new Code session on this folder, and type done there."
 2. **Save the setup record.**
    - **Person:** in human only mode, runs `real-agent okb_add_record` in the setup folder, with the fields below.
@@ -289,7 +291,11 @@ The owner's Auth user is their Supabase sign-in. The `okb-setup` hosted function
 
      - **Any other, such as "real-agent setup --owner":** Real Agent's staff confirm the firm by hand. It says "Once Real Agent confirms your firm, you add Real Agent's connector to Claude at the address below. Tell me when Real Agent has confirmed it, and I'll take you through it." Below it, alone in a fenced code block with no language tag, goes `https://mcp.realagent.network/<slug>`, with the slug written in. When the owner says it is confirmed, it follows section 6.
 
-**AI guided:** the business analyst ends with the summary, then follows step 3.
+4. **The owner's work folder.**
+   - **Person:** opens a new Code session on their work folder to run a routine or work on a record. An owner set up before clicks **Run** on the command the business analyst gives, once.
+   - **Business analyst agent:** after step 3, it reads `check_plugins`'s `sessionFolder.workFolder`. When `made` is true, it says "Your routines and records are in your work folder, <path>, with your assistant. Open a new Code session there for them. This folder stays for setup, staff, grants and approvals." When `made` is false, the owner was set up before the work folder came in. It says "Your routines and records go in a work folder of their own, with your assistant. Click Run on the line below. It makes <path>, signed in as you, with no password." Below it, alone in a fenced code block tagged `bash`, goes its `command`, as it is. When `path` is null, it says `~/real-agent` and `~/real-agent-work` both hold other folders, and that moving one frees the place. The command refuses in a folder whose agent is not the business analyst, and once the work folder is made.
+
+**AI guided:** the business analyst ends with the summary, then follows steps 3 and 4.
 
 ## 5. Real Agent's connector
 

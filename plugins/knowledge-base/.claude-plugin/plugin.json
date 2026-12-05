@@ -1,7 +1,7 @@
 {
   "name": "knowledge-base",
   "description": "Real Agent's knowledge base plugin. It lets each person work in their firm's Real Agent knowledge base, its organisational knowledge base (OKB), in the firm's own Supabase project, within their own permissions, with the tools that need the computer: the folder's sign-in, files in the agent folder, drawn boards and graphs, printed PDFs, code and workbooks, and the computer's check.",
-  "version": "2.10.0",
+  "version": "2.16.0",
   "author": {
     "name": "Real Agent"
   },
@@ -31,6 +31,16 @@
       "type": "string",
       "title": "whisper.cpp model",
       "description": "The full path of whisper.cpp's ggml-base.bin model. Leave it empty where Homebrew installed it."
+    },
+    "watch": {
+      "type": "string",
+      "title": "Keep my systems current",
+      "description": "Type on to have Real Agent keep your systems current: after your turns it sends the new and changed files of the folders you pick to your private scope, and tells your agent which systems sent an alert since it last fetched from them. Left empty, it is off."
+    },
+    "work": {
+      "type": "string",
+      "title": "Device jobs",
+      "description": "Whether Real Agent runs your firm's device jobs on this computer after your turns, such as making file search's vectors and profiling the copies of your systems. Type off to stop them. Left empty, they run, except on battery."
     }
   }
 }

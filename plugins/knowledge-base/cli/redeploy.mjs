@@ -16,7 +16,7 @@
 // functions and checks each one is there with that verify_jwt. It prints one line per function, and exits 0 when each
 // is deployed and checked, 2 for bad arguments, and 1 otherwise.
 //
-// A system connector's name, such as shopify, is refused: the connectors run in Real Agent's connector alone.
+// A system connector's name, such as slack, is refused: the connectors run in Real Agent's connector alone.
 //
 // The token and the sign-in go on no command line, into no environment variable, file or log, and are never printed.
 // OKB_TEST_MANAGEMENT_API and OKB_TEST_REAL_AGENT_SITE name loopback stand-ins, as for real-agent setup --owner.
@@ -39,7 +39,7 @@ It then asks for a Supabase access token, which you make at ${TOKEN_PAGE}. ${TOK
 Delete it on that page once every line says done.`;
 
 /** Real Agent's system connectors, which run in Real Agent's connector alone and are never deployed to a firm's project. */
-export const SYSTEM_CONNECTORS = ["shopify", "mintsoft", "vls", "vls-webhook", "farfill", "slack"];
+export const SYSTEM_CONNECTORS = ["slack"];
 
 const said = err => (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").trim().replace(/([^.!?…])$/, "$1.");
 

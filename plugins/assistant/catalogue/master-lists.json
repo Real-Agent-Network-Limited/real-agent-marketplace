@@ -1,6 +1,6 @@
 {
   "title": "Starter master lists",
-  "description": "Real Agent's starter master lists for an estate agency: suppliers always, and conveyancers for an agency that does sales. The agency's CRM stays the record of its properties, applicants, vendors and landlords. Each list is a proposal the owner approves, filled for the agency's chosen systems with the knowledge-base plugin's fill_master_lists.",
+  "description": "Real Agent's starter master lists for an estate agency: suppliers always, conveyancers for an agency that does sales, and landlords and their ownership shares for an agency that offers its landlords quarterly tax figures. The agency's CRM stays the record of its properties, applicants, vendors and landlords. Each list is a proposal the owner approves, filled for the agency's chosen systems with the knowledge-base plugin's fill_master_lists.",
   "lists": [
     {
       "table": "supplier",
@@ -35,6 +35,34 @@
         { "field": "recommended", "type": "true or false", "required": false, "meaning": "Whether the agency recommends the firm to its clients." }
       ],
       "codes": { "crm": { "field": "crm_code", "meaning": "The firm's contact code in {system}." } },
+      "sources": {}
+    },
+    {
+      "table": "landlord",
+      "meaning": "One landlord the agency prepares quarterly tax figures for: only what the CRM doesn't keep about their figures. The CRM stays the record of the landlord.",
+      "when": { "services_any": ["landlord_tax_figures"] },
+      "otherwise": "The agency doesn't offer its landlords quarterly tax figures, so its CRM stays the only record of its landlords.",
+      "fields": [
+        { "field": "name", "type": "text", "required": true, "meaning": "The landlord's name, as the CRM holds it." },
+        { "field": "mtd_figures", "type": "true or false", "required": true, "meaning": "Whether the landlord has asked the agency for quarterly tax figures for Making Tax Digital." },
+        { "field": "figures_to", "type": "text", "required": false, "meaning": "Who the figures go to: landlord, or accountant." },
+        { "field": "accountant_name", "type": "text", "required": false, "meaning": "The landlord's accountant, where the figures go to them." },
+        { "field": "accountant_email", "type": "email", "required": false, "meaning": "That accountant's email address." }
+      ],
+      "codes": { "crm": { "field": "crm_code", "meaning": "The landlord's code in {system}." } },
+      "sources": {}
+    },
+    {
+      "table": "landlord_share",
+      "meaning": "One landlord's share of one property they own with others, which the landlord's tax figures are split by.",
+      "when": { "services_any": ["landlord_tax_figures"] },
+      "otherwise": "The agency doesn't offer its landlords quarterly tax figures, so its CRM stays the only record of its landlords.",
+      "fields": [
+        { "field": "property", "type": "text", "required": true, "meaning": "The property's address, as the CRM holds it." },
+        { "field": "landlord", "type": "text", "required": true, "meaning": "The landlord's name, as the landlord list holds it." },
+        { "field": "ownership_share", "type": "number", "required": true, "meaning": "The landlord's share of the property, as a percentage, such as 50. Its owners' shares add up to 100." }
+      ],
+      "codes": { "crm": { "field": "property_code", "meaning": "The property's code in {system}." } },
       "sources": {}
     }
   ]

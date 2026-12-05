@@ -79,6 +79,10 @@ begin
   insert into okb_private.invitation(actor_id, email, code_sha256, invited_by_actor_id, expires_at)
   values (person_id, p.email, p.code_sha256, admin_id, p.expires_at);
  end loop;
+
+ -- Data mapper, the application actor that saves the glossary and data dictionary it works out from the copies of
+ -- the firm's systems, with its grant in the reference scope.
+ perform okb_private.data_mapper_grant();
 end $$;
 
 -- The open tasks, saved as the owner, as their own sign-in would save them.

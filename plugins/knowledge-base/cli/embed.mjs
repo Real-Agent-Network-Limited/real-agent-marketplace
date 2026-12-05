@@ -40,17 +40,20 @@ const waitingCount = w => (w?.chunks ?? 0) + (w?.sentences ?? 0) + (w?.entities 
  * Claims, embeds and records, in that order, until nothing waits or the time limit passes. call(fn, args) runs one OKB
  * function as the person, and model.embed(text) gives a part's 384 numbers. With file, a stored file's id, only that
  * file's parts are claimed, and while the worker has not yet taken its text, the run looks again every pollMs, for up to
- * waitMs. Returns what it made, failed and passed over, the parts still waiting in the person's scopes, the file's state
+ * waitMs. stop(), asked before each claim, names a reason to stop then, such as "battery" from real-agent work, or gives
+ * null. Returns what it made, failed and passed over, the parts still waiting in the person's scopes, the file's state
  * where one was named, and why it stopped.
  */
 export async function embedWaiting({ call, model, file = null, limit = CLAIM_SIZE, timeLimitMs = TIME_LIMIT_MS, waitMs = 0,
-  pollMs = UPLOAD_POLL_MS, clock = Date.now, sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
+  pollMs = UPLOAD_POLL_MS, clock = Date.now, sleep = ms => new Promise(done => setTimeout(done, ms)), stop = () => null }) {
   const started = clock();
   const made = { chunk: 0, sentence: 0, entity: 0 };
   let failed = 0, passedOver = 0, stopped = "nothing waits", fileState;
   const over = () => clock() - started >= timeLimitMs;
   outer: for (;;) {
     if (over()) { stopped = "time limit"; break; }
+    const why = stop();
+    if (why) { stopped = why; break; }
     const claim = await call("okb_claim_embedding", { p_limit: limit, ...(file ? { p_file: file } : {}) });
     const rows = Array.isArray(claim?.claimed) ? claim.claimed : [];
     if (file) fileState = claim?.file ?? null;

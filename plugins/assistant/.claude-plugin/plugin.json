@@ -1,10 +1,11 @@
 {
   "name": "assistant",
   "description": "Real Agent's assistant, every member of staff's agent for their firm's Real Agent knowledge base, the organisational knowledge base (OKB), with the Dashboard button, which asks what is outstanding, and the plugins skill, which updates the firm's plugins on the computer. Real Agent's connector serves the skills every firm gets.",
-  "version": "2.2.0",
+  "version": "2.6.0",
   "author": {
     "name": "Real Agent"
   },
+  "types": "./types/index.d.ts",
   "dependencies": [
     "knowledge-base"
   ]

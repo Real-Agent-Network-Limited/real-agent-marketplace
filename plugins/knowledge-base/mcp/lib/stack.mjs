@@ -20,6 +20,9 @@ export const PROFILE_FIELDS = ["agency", "regions", "services", "branches", "use
 export const CURRENCY = { UK: "GBP" };
 /** The work an agency does. */
 export const SERVICES = ["sales", "lettings"];
+/** What an agency may offer beside its work, kept in its profile's services too: quarterly tax figures for its landlords,
+ * which needs lettings. The fit reads the work alone; the starter master lists read both. */
+export const OFFERS = ["landlord_tax_figures"];
 /** The units an option's cost may have: a month, a year, each user a month, each branch a month, each new listing, each
  * person checked, or on request. */
 export const COST_UNITS = ["month", "year", "user", "branch", "listing", "check", "quote"];
@@ -40,8 +43,10 @@ export function profileValues(record, region = null) {
   const problems = [];
   const regions = Array.isArray(a.regions) ? a.regions.map(String) : [];
   if (!regions.length || regions.some(r => !CURRENCY[r])) problems.push(`regions must list UK, and holds ${JSON.stringify(a.regions ?? null)}`);
-  const services = Array.isArray(a.services) ? a.services.map(s => String(s).toLowerCase()) : [];
+  const listed = Array.isArray(a.services) ? a.services.map(s => String(s).toLowerCase()) : [];
+  const services = listed.filter(s => !OFFERS.includes(s));
   if (!services.length || services.some(s => !SERVICES.includes(s))) problems.push(`services must list sales, lettings or both, and holds ${JSON.stringify(a.services ?? null)}`);
+  else if (listed.includes("landlord_tax_figures") && !services.includes("lettings")) problems.push("services hold landlord_tax_figures, which needs lettings");
   if (!Number.isInteger(a.branches) || a.branches < 1) problems.push(`branches must be a whole number of 1 or more, and is ${JSON.stringify(a.branches ?? null)}`);
   if (!Number.isInteger(a.users) || a.users < 1) problems.push(`users must be a whole number of 1 or more, and is ${JSON.stringify(a.users ?? null)}`);
   if (!isCount(a.monthly_listings)) problems.push(`monthly_listings must be a whole number of new listings a month, and is ${JSON.stringify(a.monthly_listings ?? null)}`);
@@ -224,7 +229,7 @@ const holds = (when, option) => {
 };
 
 /** An option's name for people: its vendor and product, or the product alone where it already starts with the vendor's
- * name, such as "Shopify Payments on Basic". */
+ * name, such as "Acme Lettings on Starter". */
 export const systemName = o => String(o.product ?? "").toLowerCase().startsWith(String(o.vendor ?? "").toLowerCase()) ? o.product : `${o.vendor} ${o.product}`;
 
 /**

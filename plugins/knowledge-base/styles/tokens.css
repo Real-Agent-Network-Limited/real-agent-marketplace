@@ -1,15 +1,26 @@
-/* Real Agent's look, from brand/real-agent.md: one custom property for each colour and typeface. A card from Real Agent's
-   connector takes these where the firm has no Brand record. Each colour follows the card's colour scheme, which the
-   card takes from Claude's theme: the first in light, the second in dark. A card keeps the chat's own type. */
+/* Real Agent's look, from brand/real-agent.md: one custom property for each colour and typeface. Every card from Real
+   Agent's connector takes these, and no firm's Brand record changes them. Each colour follows the card's colour
+   scheme, which the card takes from Claude's theme, or from the computer's own setting when Claude gives none: the
+   first in light, the second in dark. The band keeps carbon and paper in both. Lime is only ever a fill behind ink;
+   lime text on a light ground is the deepened lime. A card keeps the chat's own type: headings are its sans in bold,
+   and labels and chips its sans in capitals. No card inlines or loads a font. */
 :root {
+  color-scheme: light dark;
   --brand-ink: light-dark(#0E0E0E, #FAFAF8);
   --brand-paper: light-dark(#FAFAF8, #0E0E0E);
   --brand-surface: light-dark(#ECECE8, #1C1C1A);
   --brand-muted: light-dark(#6B6B66, #A6A69E);
-  --brand-rule: light-dark(#DCDCD8, #2e2e2b);
+  --brand-rule: light-dark(#DCDCD8, #2E2E2B);
   --brand-accent: #CCFF00;
   --brand-on-accent: #0E0E0E;
   --brand-accent-text: light-dark(#4D6100, #CCFF00);
+  --brand-tint: light-dark(#EEF8C8, #232A10);
+  --brand-band: #0E0E0E;
+  --brand-band-ink: #FAFAF8;
+  --brand-band-muted: #A6A69E;
+  --brand-band-rule: #2E2E2B;
+  --brand-danger: var(--color-text-danger, light-dark(#B3261E, #F97066));
   --brand-heading-font: var(--font-sans, system-ui, sans-serif);
   --brand-body-font: var(--font-sans, system-ui, sans-serif);
+  --brand-label-font: var(--font-sans, system-ui, sans-serif);
 }

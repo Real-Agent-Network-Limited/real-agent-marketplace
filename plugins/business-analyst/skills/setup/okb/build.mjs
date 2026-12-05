@@ -49,12 +49,27 @@ export const REAL_AGENT_CODE_FILE = ".okb-real-agent-code";
  * administrator a person's reset code, okb-upgrade, which applies Real Agent's
  * signed upgrades for Real Agent's own actor, login-open, which opens a shared login for the Login card alone, as Real
  * Agent's connector signs each request, slack-approve, which records an approval given in Slack, on Real Agent's
- * connector's signature alone, and graph-reader, which stays off until an administrator adds the firm's own
- * Anthropic API key.
+ * connector's signature alone, graph-reader, which stays off until an administrator adds the firm's own
+ * Anthropic API key, source-pull, which copies a connected system's pages into the firm's own Storage once an
+ * administrator switches its hosted pulls on, and source-query, which answers a question from those copies as the person.
+ *
+ * shared names the files of functions/_shared a function imports, as ../_shared/<file>. Such a function is deployed as
+ * the Supabase CLI deploys one: its own files under <name>/, the shared ones under _shared/, and its entrypoint
+ * <name>/index.ts, so each import finds the same file deployed as on this computer.
  */
+/** The chunker, shared by file-search-worker and the intake. */
+const CHUNK = ["chunk.ts"];
+// The intake, which source-pull and source-watch hand their rows to, and what it imports.
+const INTAKE = ["chunk.ts", "intake.ts", "kinds.ts", "parquet.ts", "suspect.ts"];
+// The calendar feed's fetch, over a connection whose address is checked, and its reading.
+const FEED = ["https.ts", "net.ts", "ical/feed.ts", "ical/instant.ts", "ical/parse.ts", "ical/recurrence.ts"];
+// A mailbox's IMAP connection, which okb-mail and source-watch share, and what it imports.
+const IMAP = ["imap.ts", "net.ts"];
+// The text of an email's attachment, which okb-mail reads: a PDF checked before it is opened, and SheetJS beside it.
+const EXTRACT = ["extract.ts", "pdf-guard.ts", "pdf-crypt.ts", "kinds.ts", "vendor/sheetjs-0.20.3/xlsx.mjs", "vendor/sheetjs-0.20.3/types/index.d.ts"];
 export const FUNCTIONS = [
   { name: "okb-setup", verify_jwt: false, files: ["index.ts", "real-agent.ts"] },
-  { name: "file-search-worker", verify_jwt: false, files: ["index.ts", "text.ts", "vendor/sheetjs-0.20.3/xlsx.mjs", "vendor/sheetjs-0.20.3/types/index.d.ts"] },
+  { name: "file-search-worker", verify_jwt: false, files: ["index.ts", "text.ts", "vendor/sheetjs-0.20.3/xlsx.mjs", "vendor/sheetjs-0.20.3/types/index.d.ts"], shared: CHUNK },
   { name: "file-search", verify_jwt: true, files: ["index.ts"] },
   { name: "file-search-purge", verify_jwt: true, files: ["index.ts"] },
   { name: "okb-invite", verify_jwt: true, files: ["index.ts"] },
@@ -64,6 +79,11 @@ export const FUNCTIONS = [
   { name: "login-open", verify_jwt: true, files: ["index.ts", "login-key.ts"] },
   { name: "slack-approve", verify_jwt: false, files: ["index.ts", "approve-key.ts"] },
   { name: "graph-reader", verify_jwt: false, files: ["index.ts", "prompt.ts"] },
+  { name: "source-pull", verify_jwt: false, files: ["index.ts"], shared: [...INTAKE, "net.ts"] },
+  { name: "source-watch", verify_jwt: false, files: ["index.ts"], shared: [...new Set([...INTAKE, ...FEED, ...IMAP])] },
+  { name: "source-alert", verify_jwt: false, files: ["index.ts"] },
+  { name: "okb-mail", verify_jwt: true, files: ["index.ts", "mail.ts", "send.ts"], shared: [...new Set([...IMAP, ...EXTRACT])] },
+  { name: "source-query", verify_jwt: true, files: ["index.ts", "query.ts", "take.ts"], shared: INTAKE },
 ];
 
 export const USAGE = `Usage: node build.mjs approve --ref <project reference> --folder <setup folder> --firm <firm's name> [--slug <slug>] [--reset]

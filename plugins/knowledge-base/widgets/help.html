@@ -1,0 +1,59 @@
+<style>
+.hp { container-type: inline-size; min-width: 0; display: grid; gap: 1rem; padding: 0.5rem 0; font-size: 14px; color: var(--brand-ink); }
+.hp * { box-sizing: border-box; }
+.hp-top { background: var(--brand-surface); border-left: 3px solid var(--brand-accent); padding: 16px 20px; display: grid; gap: 8px; }
+.hp-title { margin: 0; font: 400 clamp(24px, 7cqw, 40px)/1.05 var(--brand-heading-font); letter-spacing: -.02em; overflow-wrap: anywhere; }
+.hp-lead { margin: 0; font: 400 12px/1.3 var(--brand-label-font); letter-spacing: .06em; text-transform: uppercase; color: var(--brand-muted); }
+.hp-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 8px; }
+.hp-tile { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 4px 12px; align-items: start; align-content: start; width: 100%; min-width: 0;
+  text-align: left; font: inherit; color: inherit; background: var(--brand-surface); border: 0; border-top: 3px solid var(--brand-rule); border-radius: 0; padding: 12px 14px; cursor: pointer; }
+.hp-tile:hover, .hp-tile:focus-visible { border-top-color: var(--brand-accent); }
+.hp-tile:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
+.hp-tile .bp-ic { grid-row: span 2; }
+.hp-tile b { font: 700 18px/1.2 var(--brand-heading-font); overflow-wrap: anywhere; }
+.hp-tile span { font-size: 13px; color: var(--brand-muted); overflow-wrap: anywhere; }
+.hp-said { margin: 0; font-size: 13px; color: var(--brand-muted); overflow-wrap: anywhere; }
+.hp-said:empty { display: none; }
+@container (max-width: 420px) { .hp-top { padding: 12px 14px; } }
+</style>
+<section class="hp" id="hp">
+  <div class="hp-top" data-brand-logo>
+    <p class="hp-title">What you can do with Real Agent</p>
+    <p class="hp-lead">Press a tile to ask Claude, or type your own request in any words.</p>
+  </div>
+  <div class="hp-tiles" id="hp-tiles"></div>
+  <p class="hp-said" id="hp-said" aria-live="polite"></p>
+</section>
+<script>
+// The help card's code. Each tile is a request one of Real Agent's skills answers, as a person would type it. A press
+// sends the tile's text to Claude as the person's own message. Where Claude takes no message from a card, the card says
+// what to type. The Help button above the prompt, and show_help, show this card; this list is the only copy of its tiles.
+// The card calls no tool of its own. The shell gives it onNotice, and the kit esc, icon and askClaude.
+var TILES = [
+  { icon: "dot", label: "Get started", says: "Nine short lessons in your own folder and your firm's own records.", text: "I want to get started with Real Agent." },
+  { icon: "calendar", label: "My tasks", says: "See what is open, overdue and due this week, on your home card.", text: "What is outstanding?" },
+  { icon: "note", label: "Save a note", says: "Keep a note, a decision or a fact, with every earlier version.", text: "I want to save a note in Real Agent." },
+  { icon: "place", label: "Find something", says: "Search your firm's records and files by their words and their meaning.", text: "I want to find something in Real Agent." },
+  { icon: "message", label: "Write down a workflow", says: "Tell Claude how a piece of the firm's work is done, step by step.", text: "I want to write down how we do a piece of work." },
+  { icon: "folder", label: "Upload a file", says: "Add a PDF, document or spreadsheet, so search can find it.", text: "I want to upload a file to Real Agent." },
+  { icon: "people", label: "Bring in my email and files", says: "Keep what matters from your email, files and chat.", text: "I want to add my email and files to Real Agent." },
+  { icon: "message", label: "Set up a mailbox", says: "Read, draft and send from the firm's own mailbox, and keep it current.", text: "Set up our office mailbox." },
+  { icon: "bank", label: "Connect a system", says: "Copy one of the firm's systems, and ask questions of its data.", text: "I want to copy one of our systems into Real Agent." },
+  { icon: "money", label: "Landlords' quarterly tax figures", says: "Prepare each opted-in landlord's Making Tax Digital figures for the quarter.", text: "Prepare our landlords' quarterly tax figures." },
+  { icon: "lock", label: "Shared logins", says: "Open a login your firm shares, kept in its password vault.", text: "Show my logins." },
+  { icon: "item", label: "Export your records", says: "Save every record you can read as Markdown files on this computer.", text: "I want to export my records as Markdown." },
+  { icon: "note", label: "Print a PDF", says: "Turn the glossary, a routine's SOP or a report into a PDF.", text: "I want to print something from Real Agent as a PDF." },
+  { icon: "dot", label: "Something went wrong", says: "Tell Claude what happened, and it raises it with Real Agent.", text: "Something went wrong in Real Agent." }
+];
+
+document.getElementById("hp-tiles").innerHTML = TILES.map(function (t, i) {
+  return '<button type="button" class="hp-tile" data-tile="' + i + '">' + icon(t.icon) + "<b>" + esc(t.label) + "</b><span>" + esc(t.says) + "</span></button>";
+}).join("");
+
+document.getElementById("hp").addEventListener("click", function (e) {
+  var el = e.target && e.target.closest ? e.target.closest("[data-tile]") : null;
+  var tile = el ? TILES[Number(el.dataset.tile)] : null;
+  if (!tile) return;
+  askClaude(tile.text).then(function (ok) { document.getElementById("hp-said").textContent = (ok ? "Asked Claude: " : "Type this to Claude: ") + tile.text; });
+});
+</script>

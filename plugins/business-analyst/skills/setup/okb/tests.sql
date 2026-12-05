@@ -1,4 +1,4 @@
--- okb_tests 1.20.0
+-- okb_tests 1.21.0
 -- OKB: setup tests, installed as stored functions in their own schema, okb_tests.
 -- Install this file once, as the postgres login, then run the checks part by part, in order:
 --   select okb_tests.parts();
@@ -5173,26 +5173,26 @@ begin
 
   perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
   execute 'set local role authenticated';
-  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-1',repeat('a',64),f);
+  got:=okb.okb_connector_claim('portal','test','create_asn','asn-1',repeat('a',64),f);
   if got<>'{"claimed":true}' then raise exception 'FAIL connectors: the first claim gives %',got; end if;
-  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-1',repeat('a',64),f);
+  got:=okb.okb_connector_claim('portal','test','create_asn','asn-1',repeat('a',64),f);
   if got->>'earlier'<>'running' then raise exception 'FAIL connectors: a claim while the first runs gives %',got; end if;
-  n:=okb.okb_connector_log('mintsoft','test','create_asn',f,'asn-1',repeat('a',64),'done',200,'{"asn_id":101}',null);
-  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-1',repeat('a',64),f);
+  n:=okb.okb_connector_log('portal','test','create_asn',f,'asn-1',repeat('a',64),'done',200,'{"asn_id":101}',null);
+  got:=okb.okb_connector_claim('portal','test','create_asn','asn-1',repeat('a',64),f);
   if got->>'earlier'<>'done' or got->'answer'->>'asn_id'<>'101' then raise exception 'FAIL connectors: a repeat gives %',got; end if;
-  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-1',repeat('c',64),f);
+  got:=okb.okb_connector_claim('portal','test','create_asn','asn-1',repeat('c',64),f);
   if got<>'{"other_input":true}' then raise exception 'FAIL connectors: the same key with other input gives %',got; end if;
   execute 'reset role';
   perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
   execute 'set local role authenticated';
-  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-1',repeat('a',64),f);
+  got:=okb.okb_connector_claim('portal','test','create_asn','asn-1',repeat('a',64),f);
   if got<>'{"other_input":true}' then raise exception 'FAIL connectors: another person''s claim of the key gives %',got; end if;
   execute 'reset role';
   perform set_config('request.jwt.claims',jsonb_build_object('sub',r,'role','authenticated')::text,true);
   execute 'set local role authenticated';
-  perform okb.okb_connector_claim('mintsoft','test','create_asn','asn-2',repeat('a',64),f);
-  perform okb.okb_connector_log('mintsoft','test','create_asn',f,'asn-2',repeat('a',64),'refused',422,null,'Refused by the system');
-  got:=okb.okb_connector_claim('mintsoft','test','create_asn','asn-2',repeat('a',64),f);
+  perform okb.okb_connector_claim('portal','test','create_asn','asn-2',repeat('a',64),f);
+  perform okb.okb_connector_log('portal','test','create_asn',f,'asn-2',repeat('a',64),'refused',422,null,'Refused by the system');
+  got:=okb.okb_connector_claim('portal','test','create_asn','asn-2',repeat('a',64),f);
   if got<>'{"claimed":true}' then raise exception 'FAIL connectors: a refused write''s key is not freed: %',got; end if;
   execute 'reset role';
   raise notice 'ok - a write''s key is claimed once, gives its answer to the same person''s repeat, refuses other input and another person, and is freed by a refusal';
@@ -5207,7 +5207,7 @@ begin
   execute 'set local role authenticated';
   got:=okb.okb_connector_calls(f);
   begin
-   perform okb.okb_connector_claim('mintsoft','test','create_asn','asn-3',repeat('a',64),f);
+   perform okb.okb_connector_claim('portal','test','create_asn','asn-3',repeat('a',64),f);
    raise exception 'FAIL connectors: an outsider claimed a key for a record they may not read';
   exception when insufficient_privilege then null;
   end;
@@ -5436,8 +5436,8 @@ begin
    {"field":"phone","type":"phone","required":false,"meaning":"The customer''s phone."},
    {"field":"credit_limit","type":"money","required":false,"meaning":"What the customer may owe."},
    {"field":"first_order_on","type":"date","required":false,"meaning":"The day of their first order."}]';
-  sources:='[{"system":"shopify","account":"main","id":"id","email":"email","creates":true,"read":{"action":"query","rows":"data.customers.nodes"},"fields":{"email":"email","name":"displayName","phone":"phone"}},
-   {"system":"mintsoft","account":"main","id":"ID","email":"email","creates":false,"read":{"action":"get","rows":"mintsoft"},"fields":{"email":"Email","name":"Name"}}]';
+  sources:='[{"system":"crm","account":"main","id":"id","email":"email","creates":true,"read":{"action":"query","rows":"data.customers.nodes"},"fields":{"email":"email","name":"displayName","phone":"phone"}},
+   {"system":"portal","account":"main","id":"ID","email":"email","creates":false,"read":{"action":"get","rows":"portal"},"fields":{"email":"Email","name":"Name"}}]';
   perform set_config('request.jwt.claims',jsonb_build_object('sub',st,'role','authenticated')::text,true);
   execute 'set local role authenticated';
   -- A type off the list is refused, naming the field.
@@ -5492,24 +5492,24 @@ begin
   if msg is null then execute 'reset role'; raise exception 'FAIL master data: a stale save was kept'; end if;
   -- A load: the shop starts a row and links the one whose email matches; the warehouse links one and raises a task for the other.
   l:=pg_temp.raised(okb.okb_master_load_start(tbl));
-  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'shopify','main','[{"source_id":"1","values":{"email":"ada@example.test","name":"Ada Example","phone":"+44 20 0000 0001"}},
+  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'crm','main','[{"source_id":"1","values":{"email":"ada@example.test","name":"Ada Example","phone":"+44 20 0000 0001"}},
    {"source_id":"2","values":{"email":"bo@example.test","name":"Bo Example"}}]'));
   if (d->>'linked')::int<>1 or (d->>'created')::int<>1 or (d->>'filled')::int<>1 or (d->>'tasks')::int<>0 then execute 'reset role'; raise exception 'FAIL master data: the shop''s page gives %',d; end if;
-  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'mintsoft','main','[{"source_id":"7","values":{"Email":"x","email":"bo@example.test","name":"Bo Example"}},
+  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'portal','main','[{"source_id":"7","values":{"Email":"x","email":"bo@example.test","name":"Bo Example"}},
    {"source_id":"8","values":{"email":"cy@example.test","name":"Ada Example"}}]'));
   if (d->>'linked')::int<>1 or (d->>'created')::int<>0 or (d->>'tasks')::int<>1 then execute 'reset role'; raise exception 'FAIL master data: the warehouse''s page gives %',d; end if;
-  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'mintsoft','main','[{"source_id":"7","values":{"email":"bo@example.test","name":"Bo Example"}},
+  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'portal','main','[{"source_id":"7","values":{"email":"bo@example.test","name":"Bo Example"}},
    {"source_id":"8","values":{"email":"cy@example.test","name":"Ada Example"}}]'));
   if (d->>'unchanged')::int<>1 or (d->>'tasks')::int<>0 or (d->>'linked')::int<>0 then execute 'reset role'; raise exception 'FAIL master data: the same page again gives %',d; end if;
   perform pg_temp.raised(okb.okb_master_load_end((l->>'load_id')::uuid,'done'));
   execute 'reset role';
   select count(*) into n from okb.record_version v join okb.record x using(record_id) where x.scope_id=sc and x.kind='activity'
-   and v.title='Match a record from mintsoft main to the master_test_customer master list: 8' and v.payload->>'assignee_actor_id'=st::text;
+   and v.title='Match a record from portal main to the master_test_customer master list: 8' and v.payload->>'assignee_actor_id'=st::text;
   if n<>1 then raise exception 'FAIL master data: the unmatched record raised % tasks',n; end if;
   -- The row's save, its link to the shop's record 1 and the phone the shop filled are each a version, by the person.
   if (select count(*) from okb_private.master_row_version where table_name=tbl and master_id=mid and changed_by=st)<>3
    or not exists(select 1 from okb_private.master_row_version where table_name=tbl and master_id=mid and version_number=2
-    and row_values->'sources'='[{"system":"shopify","account":"main","source_id":"1"}]'::jsonb and reason='Loaded from shopify main') then
+    and row_values->'sources'='[{"system":"crm","account":"main","source_id":"1"}]'::jsonb and reason='Loaded from crm main') then
    raise exception 'FAIL master data: the row''s versions, its link among them, are not kept with who made them: %',
     (select jsonb_agg(to_jsonb(v)) from okb_private.master_row_version v where table_name=tbl and master_id=mid); end if;
   raise notice 'ok - a load links the records whose email matches, starts rows from the shop and raises one task for the record that matches none; the same page again changes nothing';
@@ -5517,7 +5517,7 @@ begin
   perform set_config('request.jwt.claims',jsonb_build_object('sub',h,'role','authenticated')::text,true);
   execute 'set local role authenticated';
   pv:=pg_temp.raised(okb.okb_propose_master(tbl,'Made-up customers.',(select jsonb_agg(x) from jsonb_array_elements(fields) x where x->>'field'<>'phone'),
-   '[{"system":"shopify","account":"main","id":"id","email":"email","creates":true,"read":{"action":"query","rows":"data.customers.nodes"},"fields":{"email":"email","name":"displayName"}}]',
+   '[{"system":"crm","account":"main","id":"id","email":"email","creates":true,"read":{"action":"query","rows":"data.customers.nodes"},"fields":{"email":"email","name":"displayName"}}]',
    'Master test','master_test',true));
   v2:=pg_temp.raised(okb.okb_save_version(pv->'request',(pv->>'authorisation_id')::uuid));
   pv:=pg_temp.raised(okb.okb_add_record('master_test','decision','Master list: customer, version 2, approved','Master test',jsonb_build_object('question','Approve it?',
@@ -5540,10 +5540,10 @@ begin
   execute format('select to_jsonb(changed_at) from okb_master.%I where master_id=$1',tbl) into d using mid;
   perform set_config('request.jwt.claims',jsonb_build_object('sub',st,'role','authenticated')::text,true);
   execute 'set local role authenticated';
-  r:=pg_temp.raised(okb.okb_save_master_row(tbl,mid,'{}','Settling a match task',(d#>>'{}')::timestamptz,'{"system":"shopify","account":"main","source_id":"9"}'));
+  r:=pg_temp.raised(okb.okb_save_master_row(tbl,mid,'{}','Settling a match task',(d#>>'{}')::timestamptz,'{"system":"crm","account":"main","source_id":"9"}'));
   execute 'reset role';
   if (r->>'version_number')::int<>4 or (select row_values->'sources' from okb_private.master_row_version where table_name=tbl and master_id=mid and version_number=4)
-    <>'[{"system":"shopify","account":"main","source_id":"1"},{"system":"shopify","account":"main","source_id":"9"}]'::jsonb
+    <>'[{"system":"crm","account":"main","source_id":"1"},{"system":"crm","account":"main","source_id":"9"}]'::jsonb
    or (select reason from okb_private.master_row_version where table_name=tbl and master_id=mid and version_number=4)<>'Settling a match task' then
    raise exception 'FAIL master data: a link alone is not kept as a version: %',r; end if;
   -- The person's own load under way, whose sign-in ran out, ends when they start it again.
@@ -5563,8 +5563,8 @@ begin
   execute 'set local role authenticated';
   pv:=pg_temp.raised(okb.okb_propose_master('master_test_part','Made-up parts.','[{"field":"sku","type":"text","required":true,"meaning":"The part''s code."},
     {"field":"name","type":"text","required":false,"meaning":"The part''s name."}]',
-   '[{"system":"shopify","account":"main","id":"id","creates":true,"read":{"action":"query","rows":"nodes"},"fields":{"sku":"sku","name":"title"}},
-     {"system":"mintsoft","account":"main","id":"ID","match":"sku","creates":false,"read":{"action":"get","rows":"mintsoft"},"fields":{"sku":"SKU"}}]',
+   '[{"system":"crm","account":"main","id":"id","creates":true,"read":{"action":"query","rows":"nodes"},"fields":{"sku":"sku","name":"title"}},
+     {"system":"portal","account":"main","id":"ID","match":"sku","creates":false,"read":{"action":"get","rows":"portal"},"fields":{"sku":"SKU"}}]',
    'Master test','master_test',true));
   v2:=pg_temp.raised(okb.okb_save_version(pv->'request',(pv->>'authorisation_id')::uuid));
   pv:=pg_temp.raised(okb.okb_add_record('master_test','decision','Master list: part, approved','Master test',jsonb_build_object('question','Approve it?',
@@ -5573,11 +5573,11 @@ begin
    (pv->>'authorisation_id')::uuid));
   perform pg_temp.raised(okb.okb_master_apply((v2->>'record_id')::uuid));
   l:=pg_temp.raised(okb.okb_master_load_start('master_test_part'));
-  perform pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'shopify','main','[{"source_id":"1","values":{"sku":"TEA-1","name":"Made-up tea"}},{"source_id":"2","values":{"sku":"TEA-2"}}]'));
-  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'mintsoft','main','[{"source_id":"77","values":{"sku":"TEA-1"}},{"source_id":"78","values":{"sku":"TEA-1"}}]'));
+  perform pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'crm','main','[{"source_id":"1","values":{"sku":"TEA-1","name":"Made-up tea"}},{"source_id":"2","values":{"sku":"TEA-2"}}]'));
+  d:=pg_temp.raised(okb.okb_master_merge((l->>'load_id')::uuid,'portal','main','[{"source_id":"77","values":{"sku":"TEA-1"}},{"source_id":"78","values":{"sku":"TEA-1"}}]'));
   execute 'reset role';
   if (d->>'linked')::int<>1 or (d->>'tasks')::int<>1
-   or not exists(select 1 from okb_master.master_test_part_source s join okb_master.master_test_part p using (master_id) where s.system='mintsoft' and s.source_id='77' and p.sku='TEA-1') then
+   or not exists(select 1 from okb_master.master_test_part_source s join okb_master.master_test_part p using (master_id) where s.system='portal' and s.source_id='77' and p.sku='TEA-1') then
    raise exception 'FAIL master data: matching by sku gives %',d; end if;
   raise notice 'ok - a source''s match field links a record whose code matches one row, and a second record for a row its system links already is a task';
   -- A person without the grant finds no rows.
@@ -6385,4 +6385,4 @@ end $run$;
 
 revoke execute on all functions in schema okb_tests from public, anon, authenticated, service_role;
 
-comment on function okb_tests.run() is 'okb_tests 1.20.0';
+comment on function okb_tests.run() is 'okb_tests 1.21.0';

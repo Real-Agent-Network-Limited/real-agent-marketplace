@@ -19,8 +19,8 @@
 # --folder names another, signs in as --email, and runs real-agent sync, which installs the firm's own release of its
 # plugins in place of the public copy.
 #
-# --owner is the firm's owner's first run, before the firm has a Supabase project. real-agent setup --owner --folder-only makes the folder
-# and names the business analyst, business-analyst:business-analyst, as its agent, and neither signs in nor runs
+# --owner is the firm's owner's first run, before the firm has a Supabase project. real-agent setup --owner --folder-only makes the folder,
+# ~/real-agent-admin unless --folder names another, the owner's setup folder, and names the business analyst, business-analyst:business-analyst, as its agent, and neither signs in nor runs
 # real-agent sync. It ends: "Start a new Code session on <folder>, and type: Set up Real Agent".
 #
 # This script never asks for or keeps a password. real-agent setup's sign-in asks for the person's password at its own
@@ -60,7 +60,9 @@ if [ "$owner" = 1 ]; then
 else
   case "$email" in ?*@?*) ;; *) echo "--email is needed: the work email your administrator gave you."; echo "The firm's owner, before the firm has a project, gives --owner instead."; echo "$USAGE"; exit 2 ;; esac
 fi
-case "$folder" in ""|-*) folder="$HOME/real-agent" ;; esac
+# The owner's folder is their setup folder, ~/real-agent-admin: setup makes their work folder, ~/real-agent, beside it.
+if [ "$owner" = 1 ]; then default_folder="$HOME/real-agent-admin"; else default_folder="$HOME/real-agent"; fi
+case "$folder" in ""|-*) folder="$default_folder" ;; esac
 case "$folder" in "~/"*) folder="$HOME/${folder#\~/}" ;; esac
 
 # The name of Real Agent's marketplace in Claude Code, which each plugin's id ends with.

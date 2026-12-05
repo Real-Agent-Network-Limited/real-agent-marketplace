@@ -29,6 +29,12 @@
       "displayName": "Real Agent Business Analyst",
       "description": "Real Agent's business analyst, the agent of a firm's owner and administrators. It sets up Real Agent for the firm: its Real Agent knowledge base, the organisational knowledge base (OKB), in its own Supabase project. Then it keeps the firm's scopes, staff and grants, with the skills Real Agent's connector serves.",
       "source": "./plugins/business-analyst"
+    },
+    {
+      "name": "whatsapp",
+      "displayName": "Real Agent WhatsApp",
+      "description": "Real Agent's WhatsApp plugin. It reads your WhatsApp messages and saves each chat you choose in your private scope in your firm's Real Agent knowledge base, the organisational knowledge base (OKB), so Claude finds them through its file search. It links as a device by a code you type on your phone, and never sends, replies, reacts or marks a message read, because Meta bans numbers that send automated messages.",
+      "source": "./plugins/whatsapp"
     }
   ]
 }

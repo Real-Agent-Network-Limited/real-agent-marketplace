@@ -47,11 +47,14 @@ create table file_search.file_version (
  last_attempt_at timestamptz,
  error text,
  finished_at timestamptz,
+ -- The chunker that read the version, as file_search.current_chunker() names it.
+ chunker smallint not null default 1,
  unique (object_id, content_tag)
 );
 create index file_version_latest on file_search.file_version(object_id, queued_at desc);
 create index file_version_place on file_search.file_version(bucket_id, name);
 create index file_version_waiting on file_search.file_version(last_attempt_at) where state='waiting';
+create index file_version_chunker on file_search.file_version(chunker) where state in ('extracted','failed');
 
 create table file_search.chunk (
  chunk_id uuid primary key default gen_random_uuid(),
@@ -70,8 +73,18 @@ create table file_search.chunk (
  section_ordinal integer,
  claimed_by uuid,
  claimed_at timestamptz,
+ -- A copied row's chunk names its source, object and key, and the SHA-256 of its text. A row's older chunks are
+ -- superseded. A withheld chunk is a saved attachment's, of a row triage found suspect. Neither is searched,
+ -- embedded or read for the graph.
+ row_source text,
+ row_object text,
+ row_key text,
+ body_hash text,
+ superseded boolean not null default false,
+ withheld boolean not null default false,
  unique (version_id, ordinal)
 );
+create index chunk_row on file_search.chunk(row_source, row_object, row_key) where row_key is not null;
 create index chunk_words on file_search.chunk using gin(words);
 create index chunk_waiting on file_search.chunk(last_attempt_at) where state='waiting';
 -- A computer's claim and the worker's walk the waiting chunks in this order, and stop at their limit.
@@ -314,7 +327,7 @@ begin
    c.chunk_id in (select file_search.graph_held_chunks()) as held
   from file_search.chunk c join files f on f.version_id=c.version_id and f.state='extracted'
   left join file_search.chunk_extraction_attempt t on t.chunk_id=c.chunk_id
-  where not exists (select 1 from file_search.chunk_extraction x where x.chunk_id=c.chunk_id)),
+  where not c.superseded and not c.withheld and not exists (select 1 from file_search.chunk_extraction x where x.chunk_id=c.chunk_id)),
  waiting as (select * from unread where not held and attempt_state is distinct from 'failed'),
  page as (select * from waiting order by name, ordinal limit p_limit),
  failed as (select * from unread where attempt_state='failed' order by name, ordinal limit p_limit)
@@ -350,9 +363,11 @@ begin
  if jsonb_typeof(ents)<>'array' or jsonb_typeof(rels)<>'array' then raise exception 'Entities and relations are each a list' using errcode='22023'; end if;
  if jsonb_array_length(ents)>100 or jsonb_array_length(rels)>200 then
   raise exception 'A chunk takes at most 100 entities and 200 relations' using errcode='22023'; end if;
- select k.chunk_id, k.object_id, v.state as version_state into c from file_search.chunk k join file_search.file_version v on v.version_id=k.version_id
+ select k.chunk_id, k.object_id, k.withheld, v.state as version_state into c from file_search.chunk k join file_search.file_version v on v.version_id=k.version_id
   where k.chunk_id=p_chunk for update of k;
  if c.chunk_id is null or c.version_state in ('retired','purged') then raise exception 'No such chunk' using errcode='22023'; end if;
+ -- A chunk withheld since it was claimed, as an attachment of a row triage found suspect, takes no extraction.
+ if c.withheld then return jsonb_build_object('chunk_id', p_chunk, 'saved', false, 'reason', 'This chunk is withheld from the graph'); end if;
  if exists (select 1 from file_search.chunk_extraction where chunk_id=p_chunk) then
   if not coalesce(p_replace, false) then
    return jsonb_build_object('chunk_id', p_chunk, 'saved', false, 'reason', 'This chunk''s extraction was saved before');
@@ -478,7 +493,8 @@ grant execute on function file_search.graph_key(text) to authenticated;
 
 -- A file in an indexed bucket is queued once its content has landed, once per content.
 -- A move keeps the file's id and content, so it is not queued again; search reads its name live.
--- A deleted file, or one moved out of the indexed buckets, has its versions retired. A retired
+-- A copy of a connected system, a Parquet file under sources/, is not queued: query_copies reads it.
+-- A deleted file, or one moved out of the indexed buckets or into sources/ as Parquet, has its versions retired. A retired
 -- or failed version whose content comes back is restored: extracted if its chunks remain, else
 -- waiting, with its attempts reset. A content that comes back is queued again as the file's latest, so search and the
 -- graph reader read it. Only the file's current content's chunks wait for their vectors.
@@ -492,12 +508,25 @@ begin
  if tg_op='DELETE' then
   update file_search.file_version set state='retired', finished_at=clock_timestamp(), error='The file was deleted'
   where object_id=old.id and state not in ('retired','purged');
+  if starts_with(old.name, 'sources/') and lower(old.name) like '%.parquet' then
+   perform file_search.settle_rows(old.bucket_id, old.id);
+  end if;
   return old;
  end if;
  if not exists(select 1 from file_search.indexed_bucket where bucket_id=new.bucket_id) then
   if tg_op='UPDATE' then
    update file_search.file_version set state='retired', finished_at=clock_timestamp(), error='The file left the indexed buckets'
    where object_id=new.id and state not in ('retired','purged');
+  end if;
+  return new;
+ end if;
+ if starts_with(new.name, 'sources/') and lower(new.name) like '%.parquet' then
+  if tg_op='UPDATE' then
+   update file_search.file_version set state='retired', finished_at=clock_timestamp(), error='A copy of a connected system is read by its rows'
+   where object_id=new.id and state not in ('retired','purged')
+    and (content_tag<>coalesce(new.metadata->>'eTag', new.updated_at::text)
+     or not exists (select 1 from file_search.chunk c where c.version_id=file_version.version_id and c.row_key is not null));
+   if found then perform file_search.settle_rows(new.bucket_id, new.id); end if;
   end if;
   return new;
  end if;
@@ -627,7 +656,7 @@ create view file_search.claimable_file with (security_invoker=true) as
   and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes');
 create view file_search.claimable_chunk with (security_invoker=true) as
  select w.* from file_search.chunk w join file_search.file_version v on v.version_id=w.version_id
- where w.state='waiting' and v.state not in ('retired','purged') and w.attempts<5
+ where w.state='waiting' and not w.superseded and not w.withheld and v.state not in ('retired','purged') and w.attempts<5
   and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes')
   and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
   and coalesce(v.finished_at, '-infinity')<clock_timestamp()-file_search.worker_wait();
@@ -668,9 +697,44 @@ begin
  select c.version_id, c.bucket_id, c.name from claimed c;
 end $$;
 
+-- The chunker the deployed file-search-worker must have before it re-reads files an older one chunked. Each upgrade that
+-- changes how text is chunked raises it, and the worker's own CHUNKER in functions/_shared/chunk.ts with it.
+create or replace function file_search.current_chunker() returns smallint
+language sql immutable set search_path=pg_catalog as $$ select 4::smallint $$;
+revoke all on function file_search.current_chunker() from public, anon, authenticated;
+
+-- Called by file-search-worker with its own chunker before it takes files. A worker older than current_chunker() does
+-- nothing, so an upgrade applied before the new worker is deployed queues nothing for the old one to read. Each file
+-- version read by an older chunker either waits to be read again, when it is a file's current content and it failed or
+-- is a chat its chunker read wrongly (a chunk holding a message id, or a section holding more than one day line), or is
+-- marked as read by the current chunker. Returns how many wait again.
+create or replace function file_search.requeue_stale(p_chunker smallint) returns integer
+language plpgsql volatile set search_path=pg_catalog as $$
+declare cur smallint:=file_search.current_chunker(); v uuid[];
+begin
+ if p_chunker is null or p_chunker<cur or not pg_try_advisory_xact_lock(hashtext('file_search.requeue_stale')) then return 0; end if;
+ select coalesce(array_agg(f.version_id), '{}') into v from file_search.file_version f
+ join storage.objects o on o.id=f.object_id and f.content_tag=coalesce(o.metadata->>'eTag', o.updated_at::text)
+ where f.chunker<cur and (f.state='failed' or (f.state='extracted'
+  and (exists(select 1 from file_search.chunk c where c.version_id=f.version_id and c.body like '%<!-- wa:%')
+   or exists(select 1 from file_search.section s where s.version_id=f.version_id
+    and s.body ~ '(^|\n)## \d{4}-\d{2}-\d{2}[ \t]*\n(.*\n)?## \d{4}-\d{2}-\d{2}[ \t]*(\n|$)'))));
+ delete from file_search.chunk where version_id=any(v);
+ delete from file_search.section where version_id=any(v);
+ if cardinality(v)>0 then perform file_search.delete_unsupported(); end if;
+ update file_search.file_version set state='waiting', chunker=cur, attempts=0, last_attempt_at=null, error=null, finished_at=null
+ where version_id=any(v);
+ update file_search.file_version set chunker=cur where state in ('extracted','failed') and chunker<cur;
+ return cardinality(v);
+end $$;
+revoke all on function file_search.requeue_stale(smallint) from public, anon, authenticated;
+
 -- p_state is extracted, no_text, unsupported or failed; p_chunks is [{ordinal, place, body, section}]
--- and p_sections [{ordinal, place, body}]. A failure keeps the row waiting until its fifth attempt.
-create or replace function file_search.record_file_text(p_version_id uuid, p_state text, p_chunks jsonb, p_error text, p_sections jsonb default null)
+-- and p_sections [{ordinal, place, body}]. A failure keeps the row waiting until its fifth attempt. p_chunker is the
+-- chunker the worker read the file with; a worker from before it names none, and its file is recorded as read by the
+-- first chunker, which requeue_stale checks once the new worker asks.
+create or replace function file_search.record_file_text(p_version_id uuid, p_state text, p_chunks jsonb, p_error text, p_sections jsonb default null,
+ p_chunker smallint default null)
 returns integer language plpgsql volatile set search_path=pg_catalog as $$
 declare f file_search.file_version; n integer:=0;
 begin
@@ -686,7 +750,8 @@ begin
  if p_state='failed' then
   update file_search.file_version set error=left(p_error, 2000),
    state=case when attempts>=5 then 'failed' else 'waiting' end,
-   finished_at=case when attempts>=5 then clock_timestamp() end
+   finished_at=case when attempts>=5 then clock_timestamp() end,
+   chunker=coalesce(p_chunker, 1)
   where version_id=p_version_id;
   return 0;
  end if;
@@ -704,16 +769,104 @@ begin
  update file_search.file_version set state=case when p_state='extracted' and n=0 then 'no_text' else p_state end,
   error=case when p_state='unsupported' then 'OKB reads PDF, .xlsx, .xls, .ods, .docx, Markdown and plain text files. Save this file as one of those.'
    when p_state='no_text' or n=0 then 'This file has no text to read, such as a scanned document.' end,
-  finished_at=clock_timestamp() where version_id=p_version_id;
+  finished_at=clock_timestamp(), chunker=coalesce(p_chunker, 1) where version_id=p_version_id;
  return n;
 end $$;
+
+-- Marks superseded every chunk of each row a stored file's chunks hold, in the bucket p_bucket, except the chunks of the
+-- newest copy still stored: the one stored last, then the one taken last. Returns how many chunks changed.
+create or replace function file_search.settle_rows(p_bucket text, p_object_id uuid) returns integer
+language plpgsql volatile set search_path=pg_catalog as $$
+declare n integer;
+begin
+ with keys as (
+  select distinct c.row_source, c.row_object, c.row_key from file_search.file_version f
+  join file_search.chunk c on c.version_id=f.version_id
+  where f.object_id=p_object_id and c.row_key is not null),
+ held as (
+  select c.chunk_id, c.row_source, c.row_object, c.row_key, c.version_id, o.created_at, f.queued_at
+  from keys k join file_search.chunk c on c.row_source=k.row_source and c.row_object=k.row_object and c.row_key=k.row_key
+  join file_search.file_version f on f.version_id=c.version_id and f.bucket_id=p_bucket
+  left join storage.objects o on o.id=f.object_id and f.state not in ('retired','purged')),
+ newest as (
+  select distinct on (h.row_source, h.row_object, h.row_key) h.row_source, h.row_object, h.row_key, h.version_id
+  from held h where h.created_at is not null
+  order by h.row_source, h.row_object, h.row_key, h.created_at desc, h.queued_at desc, h.version_id),
+ settled as (
+  select h.chunk_id, n.version_id is distinct from h.version_id as superseded from held h
+  left join newest n on n.row_source=h.row_source and n.row_object=h.row_object and n.row_key=h.row_key)
+ update file_search.chunk c set superseded=s.superseded from settled s
+ where c.chunk_id=s.chunk_id and c.superseded is distinct from s.superseded;
+ get diagnostics n=row_count;
+ return n;
+end $$;
+
+-- Records the text of a copy of a connected system, a Parquet file under sources/ in an indexed bucket, as the intake
+-- made it: p_sections is [{ordinal, place, body}], one per row, and p_chunks [{ordinal, place, body, section, row_key,
+-- body_hash}]. The copy's current content gets an extracted version, read by the chunker the worker has now, and its
+-- sentences wait for their vectors. A chunk whose body_hash matches an embedded chunk of the same row in the same bucket
+-- takes that chunk's vector, and each of its sentences the vector of the same sentence there. The older chunks of each
+-- row are then superseded. Taking the same content twice gives the version the first made. Only the intake calls it,
+-- connected as postgres. Returns the version, how many chunks it holds, and how many took an earlier vector.
+create or replace function file_search.take_rows(p_bucket text, p_name text, p_source text, p_object text, p_sections jsonb, p_chunks jsonb)
+returns jsonb language plpgsql volatile set search_path=pg_catalog as $$
+declare obj uuid; tag text; v file_search.file_version; n integer; reused integer;
+begin
+ if coalesce(btrim(p_source), '')='' or coalesce(btrim(p_object), '')='' then
+  raise exception 'A copy''s rows name their source and object' using errcode='22023'; end if;
+ if not (starts_with(coalesce(p_name, ''), 'sources/') and lower(p_name) like '%.parquet') then
+  raise exception 'take_rows records a copy of a connected system, a Parquet file under sources/' using errcode='22023'; end if;
+ if jsonb_typeof(coalesce(p_sections, 'null'))<>'array' or jsonb_typeof(coalesce(p_chunks, 'null'))<>'array' then
+  raise exception 'A copy''s sections and chunks are lists' using errcode='22023'; end if;
+ if not exists (select 1 from file_search.indexed_bucket b where b.bucket_id=p_bucket) then
+  raise exception 'The bucket % is not indexed', p_bucket using errcode='22023'; end if;
+ select o.id, coalesce(o.metadata->>'eTag', o.updated_at::text) into obj, tag from storage.objects o
+ where o.bucket_id=p_bucket and o.name=p_name order by o.created_at desc limit 1;
+ if obj is null then raise exception 'No file "%" in the bucket %', p_name, p_bucket using errcode='22023'; end if;
+ select * into v from file_search.file_version f where f.object_id=obj and f.content_tag=tag for update;
+ if v.version_id is not null then
+  if v.state='purged' or not exists (select 1 from file_search.chunk c where c.version_id=v.version_id) then
+   raise exception 'This copy''s text was recorded before and is gone: store the copy again' using errcode='55000'; end if;
+  if v.state<>'extracted' then
+   update file_search.file_version set state='extracted', error=null, finished_at=clock_timestamp() where version_id=v.version_id;
+   perform file_search.settle_rows(p_bucket, obj);
+  end if;
+  return jsonb_build_object('version_id', v.version_id, 'chunks', (select count(*) from file_search.chunk c where c.version_id=v.version_id),
+   'reused', 0, 'taken_before', true);
+ end if;
+ insert into file_search.file_version(object_id, content_tag, bucket_id, name, state, finished_at, chunker)
+ values (obj, tag, p_bucket, p_name, 'extracted', clock_timestamp(), file_search.current_chunker()) returning * into v;
+ insert into file_search.section(version_id, object_id, ordinal, place, body)
+ select v.version_id, obj, (x->>'ordinal')::integer, x->>'place', x->>'body' from jsonb_array_elements(p_sections) x;
+ insert into file_search.chunk(version_id, object_id, ordinal, place, body, section_ordinal, row_source, row_object, row_key, body_hash)
+ select v.version_id, obj, (x->>'ordinal')::integer, x->>'place', x->>'body', (x->>'section')::integer, p_source, p_object,
+  nullif(x->>'row_key', ''), coalesce(nullif(x->>'body_hash', ''), encode(sha256(convert_to(x->>'body', 'UTF8')), 'hex'))
+ from jsonb_array_elements(p_chunks) x;
+ get diagnostics n=row_count;
+ -- The same text of the same row, already embedded, gives its vector.
+ update file_search.chunk c set embedding=o.embedding, state='embedded', embedded_at=clock_timestamp(), error=null
+ from file_search.chunk o join file_search.file_version f on f.version_id=o.version_id and f.bucket_id=p_bucket
+ where c.version_id=v.version_id and c.row_key is not null and o.row_source=c.row_source and o.row_object=c.row_object
+  and o.row_key=c.row_key and o.body_hash=c.body_hash and o.version_id<>v.version_id and o.state='embedded' and o.embedding is not null;
+ get diagnostics reused=row_count;
+ perform file_search.split_sentences(v.version_id);
+ update file_search.chunk_sentence s set embedding=e.embedding, state='embedded', embedded_at=clock_timestamp(), error=null
+ from file_search.chunk c, file_search.chunk o, file_search.file_version f, file_search.chunk_sentence e
+ where c.version_id=v.version_id and s.chunk_id=c.chunk_id and s.state='waiting' and c.state='embedded'
+  and o.row_source=c.row_source and o.row_object=c.row_object and o.row_key=c.row_key and o.body_hash=c.body_hash
+  and o.version_id<>v.version_id and f.version_id=o.version_id and f.bucket_id=p_bucket
+  and e.chunk_id=o.chunk_id and e.body=s.body and e.state='embedded' and e.embedding is not null;
+ perform file_search.settle_rows(p_bucket, obj);
+ return jsonb_build_object('version_id', v.version_id, 'chunks', n, 'reused', reused);
+end $$;
+revoke all on function file_search.settle_rows(text,uuid), file_search.take_rows(text,text,text,text,jsonb,jsonb) from public, anon, authenticated;
 
 create function file_search.claim_chunks(p_limit integer, p_call bigint default null)
 returns table(chunk_id uuid, body text)
 language sql volatile set search_path=pg_catalog as $$
  with picked as materialized (
   select w.chunk_id from file_search.chunk w
-  where w.state='waiting' and w.attempts<5
+  where w.state='waiting' and w.attempts<5 and not w.superseded and not w.withheld
    and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes')
    and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
    and exists (select 1 from file_search.file_version v
@@ -751,7 +904,7 @@ end $$;
 create or replace view file_search.claimable_sentence with (security_invoker=true) as
  select w.* from file_search.chunk_sentence w join file_search.chunk c on c.chunk_id=w.chunk_id
  join file_search.file_version v on v.version_id=c.version_id
- where w.state='waiting' and c.state='embedded' and v.state not in ('retired','purged') and w.attempts<5
+ where w.state='waiting' and c.state='embedded' and not c.superseded and not c.withheld and v.state not in ('retired','purged') and w.attempts<5
   and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes')
   and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
   and coalesce(c.embedded_at, '-infinity')<clock_timestamp()-file_search.worker_wait();
@@ -768,7 +921,7 @@ language sql volatile set search_path=pg_catalog as $$
  with locked as materialized (
   select w.sentence_id, w.body, w.last_attempt_at, w.chunk_id, w.ordinal
   from file_search.chunk_sentence w join file_search.chunk c on c.chunk_id=w.chunk_id
-  where w.state='waiting' and c.state='embedded' and w.attempts<5
+  where w.state='waiting' and c.state='embedded' and not c.superseded and not c.withheld and w.attempts<5
    and (w.last_attempt_at is null or w.last_attempt_at<clock_timestamp()-interval '5 minutes')
    and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
    and coalesce(c.embedded_at, '-infinity')<clock_timestamp()-file_search.worker_wait()
@@ -963,11 +1116,13 @@ begin
  return files+chunks+entities+sentences;
 end $$;
 
--- Whether a job has a row a claim would take now.
+-- Whether a job has a row a claim would take now. extract also has work while a file an older chunker read waits for
+-- the worker's requeue_stale check.
 create or replace function file_search.has_work(p_job text) returns boolean
 language sql stable set search_path=pg_catalog as $$
  select case p_job
   when 'extract' then exists(select 1 from file_search.claimable_file)
+   or exists(select 1 from file_search.file_version where state in ('extracted','failed') and chunker<file_search.current_chunker())
   when 'embed' then exists(select 1 from file_search.claimable_chunk) or exists(select 1 from file_search.claimable_sentence)
   when 'graph' then exists(select 1 from file_search.claimable_entity)
   else false end
@@ -1006,7 +1161,7 @@ begin
 end $$;
 revoke all on function file_search.index_bucket(text), file_search.unindex_bucket(text),
  file_search.purge(uuid), file_search.purge_file(text,text),
- file_search.claim_files(integer,bigint), file_search.record_file_text(uuid,text,jsonb,text,jsonb),
+ file_search.claim_files(integer,bigint), file_search.record_file_text(uuid,text,jsonb,text,jsonb,smallint), file_search.current_chunker(), file_search.requeue_stale(smallint),
  file_search.claim_chunks(integer,bigint), file_search.record_chunk_vector(uuid,text,text),
  file_search.expire_exhausted(), file_search.dispatch(),
  file_search.call_worker(text), file_search.record_worker_answers(), file_search.last_problem(uuid,uuid),
@@ -1128,8 +1283,9 @@ begin
   left join file_search.indexed_bucket b on b.bucket_id=o.bucket_id
   where case when p_bucket is null then coalesce(b.searched_by_default, true) else o.bucket_id=p_bucket end),
  current_chunks as (
-  select c.chunk_id, c.version_id, c.section_ordinal, c.place, c.body, c.words, c.embedding, c.state, s.bucket_id, s.name, s.apart
-  from file_search.chunk c join visible s on s.version_id=c.version_id and s.state='extracted'),
+  select c.chunk_id, c.version_id, c.section_ordinal, c.place, c.body, c.words, c.embedding, c.state, s.bucket_id, s.name, s.apart,
+   c.row_source, c.row_object, c.row_key
+  from file_search.chunk c join visible s on s.version_id=c.version_id and s.state='extracted' and not c.superseded and not c.withheld),
  by_words as (
   select w.chunk_id, w.apart, w.rank from (
    select c.chunk_id, c.apart, row_number() over (partition by c.apart order by ts_rank_cd(c.words, q) desc, c.chunk_id) as rank
@@ -1199,7 +1355,7 @@ begin
  top as (
   select t.* from (
    select f.chunk_id, f.apart, f.score, f.found, f.ranks, f.similarity, f.graph_weight, c.version_id, c.section_ordinal, c.bucket_id, c.name, c.place, c.body,
-    row_number() over (partition by f.apart order by f.score desc, f.chunk_id) as pos
+    c.row_source, c.row_object, c.row_key, row_number() over (partition by f.apart order by f.score desc, f.chunk_id) as pos
    from fused f join current_chunks c on c.chunk_id=f.chunk_id) t
   where t.pos<=p_limit),
  -- Each section a hit falls in, once, in the order of its best hit, the reference hits' first.
@@ -1221,6 +1377,9 @@ begin
      'found', to_jsonb(t.found), 'fusion_score', round(t.score::numeric, 6), 'ranks', t.ranks, 'chunk_id', t.chunk_id,
      'similarity', round(t.similarity::numeric, 4), 'graph_weight', round(t.graph_weight::numeric, 4),
      'section', p.idx)
+     -- A row's hit names the row.
+     || case when t.row_key is not null then jsonb_build_object('row', jsonb_build_object('source', t.row_source, 'object', t.row_object,
+      'key', t.row_key)) else '{}'::jsonb end
      -- An explained search gives where the hit's chunk falls in its section's text, in characters
      -- from 0, its spaces matched as any run of spaces; null where the section's part leaves it out.
      || case when p_explain then jsonb_build_object('chunk', case when c.at>0 then jsonb_build_object('start', c.at-1, 'end', c.upto-1) end) else '{}'::jsonb end
@@ -1449,7 +1608,7 @@ language sql stable set search_path=pg_catalog as $$
   order by f.object_id, f.queued_at desc)
  select c.chunk_id, o.bucket_id, o.name, c.ordinal
  from latest l join storage.objects o on o.id=l.object_id and o.bucket_id=any(p_buckets)
- join file_search.chunk c on c.version_id=l.version_id
+ join file_search.chunk c on c.version_id=l.version_id and not c.superseded and not c.withheld
  where l.state='extracted'
   and not exists (select 1 from file_search.chunk_extraction x where x.chunk_id=c.chunk_id)
   and not exists (select 1 from file_search.chunk_extraction_attempt t where t.chunk_id=c.chunk_id and t.state='failed')
@@ -1706,7 +1865,7 @@ begin
  return query
  with picked as materialized (
   select w.chunk_id from file_search.chunk w
-  where w.state='waiting' and w.attempts<5
+  where w.state='waiting' and w.attempts<5 and not w.superseded and not w.withheld
    and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
    and (p_object is null or w.object_id=p_object)
    and exists (select 1 from file_search.file_version v where v.version_id=w.version_id and v.state not in ('retired','purged'))
@@ -1726,7 +1885,7 @@ begin
   where w.state='waiting' and w.attempts<5
    and (w.claimed_at is null or w.claimed_at<clock_timestamp()-interval '10 minutes')
    and (p_object is null or w.object_id=p_object)
-   and exists (select 1 from file_search.chunk c where c.chunk_id=w.chunk_id and c.state='embedded')
+   and exists (select 1 from file_search.chunk c where c.chunk_id=w.chunk_id and c.state='embedded' and not c.superseded and not c.withheld)
    and file_search.object_in_buckets(w.object_id, p_buckets)
   order by w.chunk_id, w.ordinal limit n for update of w skip locked),
  claimed as (
@@ -1810,10 +1969,10 @@ language sql stable set search_path=pg_catalog as $$
  select jsonb_build_object(
   'chunks', (select count(*) from file_search.chunk w join file_search.file_version v on v.version_id=w.version_id
    join storage.objects o on o.id=w.object_id
-   where w.state='waiting' and v.state not in ('retired','purged') and w.attempts<5 and o.bucket_id=any(p_buckets)),
+   where w.state='waiting' and not w.superseded and not w.withheld and v.state not in ('retired','purged') and w.attempts<5 and o.bucket_id=any(p_buckets)),
   'sentences', (select count(*) from file_search.chunk_sentence w join file_search.chunk c on c.chunk_id=w.chunk_id
    join storage.objects o on o.id=w.object_id
-   where w.state='waiting' and w.attempts<5 and c.state in ('waiting','embedded') and o.bucket_id=any(p_buckets)),
+   where w.state='waiting' and w.attempts<5 and c.state in ('waiting','embedded') and not c.superseded and not c.withheld and o.bucket_id=any(p_buckets)),
   'entities', (select count(*) from file_search.entity w where w.state='waiting' and w.attempts<5
    and file_search.entity_claimable(w.entity_id, p_buckets)),
   'entities_shared', (select count(*) from file_search.entity w where w.state='waiting' and w.attempts<5
@@ -1826,4 +1985,4 @@ revoke all on function file_search.entity_claimable(uuid,text[]), file_search.cl
  file_search.waiting_for_device(text[]) from public, anon, authenticated;
 
 -- The upgrades this build already contains, so a new project has none pending.
-insert into file_search.schema_upgrade(id) values ('0001-baseline'), ('0002-sentence-claim'), ('0003-graph-reader'), ('0004-claim-once'), ('0005-worker-budget'), ('0006-retired-chunks'), ('0007-embed-on-the-device'), ('0008-claim-index-and-worker-wait') on conflict (id) do nothing;
+insert into file_search.schema_upgrade(id) values ('0001-baseline'), ('0002-sentence-claim'), ('0003-graph-reader'), ('0004-claim-once'), ('0005-worker-budget'), ('0006-retired-chunks'), ('0007-embed-on-the-device'), ('0008-claim-index-and-worker-wait'), ('0009-chunks-by-structure'), ('0010-intake') on conflict (id) do nothing;

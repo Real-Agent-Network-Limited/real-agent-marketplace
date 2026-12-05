@@ -2,7 +2,8 @@
 -- Run as postgres, through okb-setup or the SQL Editor. It refuses, and changes nothing, once OKB holds a record or
 -- a file in a scope's bucket: from then on the project holds the firm's work, and only Real Agent's staff decide.
 -- It removes OKB's and file search's schemas with everything in them, their four roles, the empty buckets of OKB's
--- scopes, file search's schedule and its two secrets, the master lists' schedule and their empty schema, and the Data
+-- scopes, file search's schedule and its two secrets, the master lists' schedule and their empty schema, the job
+-- queue's and sources' schedules and the job queue's secret, and the Data
 -- API's okb schema. The Auth users an earlier
 -- attempt made stay: the owner's first sign-in gives the owner's a new password. The okb_setup schema and the
 -- okb-setup hosted function stay, for the build that follows. One transaction: a failure keeps nothing.
@@ -32,12 +33,12 @@ begin
  perform pg_notify('pgrst', 'reload config');
 
  if to_regnamespace('cron') is not null and exists(select 1 from pg_proc where proname = 'unschedule' and pronamespace = 'cron'::regnamespace) then
-  for r in execute 'select jobname from cron.job where jobname in (''file-search-work'', ''graph-reader'', ''master-loads-due'')' loop
+  for r in execute 'select jobname from cron.job where jobname in (''file-search-work'', ''graph-reader'', ''master-loads-due'', ''okb-jobs'', ''okb-sources'', ''okb-drift'', ''okb-watch-calendar'', ''okb-watch-mail'')' loop
    perform cron.unschedule(r.jobname);
   end loop;
  end if;
  if to_regclass('vault.secrets') is not null then
-  delete from vault.secrets where name in ('file_search_worker_secret', 'file_search_project_url', 'graph_reader_secret', 'anthropic_api_key');
+  delete from vault.secrets where name in ('file_search_worker_secret', 'file_search_project_url', 'graph_reader_secret', 'anthropic_api_key', 'okb_jobs_secret');
  end if;
 
  -- Each schema with everything in it, and what depends on it elsewhere: OKB's and file search's triggers and policies

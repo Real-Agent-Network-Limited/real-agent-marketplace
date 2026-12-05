@@ -19,24 +19,24 @@ The owner is the person at the firm who will own the Supabase account and become
 On macOS:
 
 ```sh
-cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "2d08f3811dbe0232b9a1ced37e5764fd617c8c0447953eb8354277b6361e1c61  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --owner
+cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "da0241d610fa7d45bd1b869d256167ea5562bb42a2725f8b03d9869e094f4bf5  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --owner
 ```
 
 On Ubuntu 22.04 or later and Debian 12 or later, which don't come with `curl`:
 
 ```sh
-sudo apt install -y curl && cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "2d08f3811dbe0232b9a1ced37e5764fd617c8c0447953eb8354277b6361e1c61  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --owner
+sudo apt install -y curl && cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "da0241d610fa7d45bd1b869d256167ea5562bb42a2725f8b03d9869e094f4bf5  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --owner
 ```
 
 On Windows:
 
 ```powershell
-cd ~; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '4f4e47dc9a70d6c9313d98a05a3d0752c885e91de2a761ce6196db61d3805359') { powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 Real-Agent-Network-Limited/real-agent-marketplace --owner } else { Write-Error 'install.ps1 does not match its checksum, and was not run.' }
+cd ~; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '42231f7f496dc2f8655da8eebbc71a2daa30ac4a2670daa9ced1c11c2a9fe07f') { powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 Real-Agent-Network-Limited/real-agent-marketplace --owner } else { Write-Error 'install.ps1 does not match its checksum, and was not run.' }
 ```
 
-The script installs the programs and the plugins, as section 3 says. It then makes the folder `real-agent` in your home folder, and makes the business analyst that folder's agent. It does not sign you in, since there is no project to sign in to yet. Give `--folder <folder>` for another folder, outside any Git repository.
+The script installs the programs and the plugins, as section 3 says. It then makes your setup folder, `real-agent-admin` in your home folder, and makes the business analyst that folder's agent. It does not sign you in, since there is no project to sign in to yet. Give `--folder <folder>` for another folder, outside any Git repository.
 
-It ends with "Start a new Code session on" the folder. Quit and reopen the Claude desktop app. Start a new Code session on `~/real-agent`, and type:
+It ends with "Start a new Code session on" the folder. Quit and reopen the Claude desktop app. Start a new Code session on `~/real-agent-admin`, and type:
 
 ```
 Set up Real Agent
@@ -44,7 +44,7 @@ Set up Real Agent
 
 Before you type it, create a free account at supabase.com. The business analyst then gives you one command.
 
-Click Run on it, and paste a Supabase access token. Make it at supabase.com/dashboard/account/tokens: name it, choose the shortest expiry, choose Organization under Resource access, and keep Full access. The command asks your firm's name and which Supabase project to use, or creates one in London. It asks for the setup key Real Agent sent you. It builds everything, and asks your name, email and a password you choose. It ends with a short summary. The business analyst never sees, asks for or types a password, a secret key, a setup key or a token.
+Click Run on it, and paste a Supabase access token. Make it at supabase.com/dashboard/account/tokens: name it, choose the shortest expiry, choose Organization under Resource access, and keep Full access. The command asks your firm's name and which Supabase project to use, or creates one in London. It asks for the setup key Real Agent sent you. It builds everything, and asks your name, email and a password you choose. It then makes your work folder, `~/real-agent`, with the assistant, signed in as you with the same sign-in, for your routines and records. Your setup folder stays for setup, staff, grants and approvals. It ends with a short summary. The business analyst never sees, asks for or types a password, a secret key, a setup key or a token.
 
 ### 2. Each member of staff, after setup
 
@@ -56,19 +56,19 @@ Once setup has finished, the firm's administrator adds each member of staff with
 The command, with those values in place of the angle brackets, on macOS:
 
 ```sh
-cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "2d08f3811dbe0232b9a1ced37e5764fd617c8c0447953eb8354277b6361e1c61  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join
+cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "da0241d610fa7d45bd1b869d256167ea5562bb42a2725f8b03d9869e094f4bf5  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join
 ```
 
 On Ubuntu and Debian, which don't come with `curl`:
 
 ```sh
-sudo apt install -y curl && cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "2d08f3811dbe0232b9a1ced37e5764fd617c8c0447953eb8354277b6361e1c61  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join
+sudo apt install -y curl && cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "da0241d610fa7d45bd1b869d256167ea5562bb42a2725f8b03d9869e094f4bf5  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join
 ```
 
 On Windows:
 
 ```powershell
-cd ~; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '4f4e47dc9a70d6c9313d98a05a3d0752c885e91de2a761ce6196db61d3805359') { powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join } else { Write-Error 'install.ps1 does not match its checksum, and was not run.' }
+cd ~; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '42231f7f496dc2f8655da8eebbc71a2daa30ac4a2670daa9ced1c11c2a9fe07f') { powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join } else { Write-Error 'install.ps1 does not match its checksum, and was not run.' }
 ```
 
 The script installs the programs and the plugins, then sets up the folder `real-agent` in your home folder with `real-agent setup`. The sign-in asks for your invitation code. Then it asks you to choose a password, twice. The password stays hidden as you type it, and goes only to your firm's Supabase project. Save it in your password manager. A wrong code, or one that has run out, is refused, and after five wrong tries the code stops working. Ask your administrator for a new one.

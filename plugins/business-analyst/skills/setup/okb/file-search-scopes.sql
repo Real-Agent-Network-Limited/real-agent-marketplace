@@ -25,3 +25,13 @@ end $$;
 revoke all on function okb_storage.index_scope_bucket() from public, anon, authenticated;
 create trigger scope_file_search after insert on okb.scope
  for each row execute function okb_storage.index_scope_bucket();
+
+-- Each file whose text file search takes gets its jobs, as okb_private.file_text_jobs says: an embed job for a
+-- person's computer, and, while the graph reader is off, a connections job for a Claude Code session.
+create or replace trigger file_text_jobs after update of state on file_search.file_version
+ for each row when (new.state='extracted' and old.state is distinct from 'extracted') execute function okb_private.file_text_jobs();
+
+-- Each file whose text file search takes is a new item, as okb_private.file_new_items says, and each saved attachment
+-- whose text it takes, or cannot, brings its row nearer to triage.
+create or replace trigger file_new_items after update of state on file_search.file_version
+ for each row when (old.state='waiting' and new.state in ('extracted','no_text','unsupported','failed')) execute function okb_private.file_new_items();

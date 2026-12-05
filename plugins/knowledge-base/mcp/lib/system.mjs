@@ -37,7 +37,7 @@ async function post(origin, token, path, body, method = "POST") {
 
 export const SYSTEM_TOOL = {
   name: "system",
-  description: "Call one of Real Agent's system connectors, shopify, mintsoft, vls, farfill or slack, in one of the firm's connected accounts, as the signed-in person, through Real Agent's connector. " +
+  description: "Call one of Real Agent's system connectors, slack, in one of the firm's connected accounts, as the signed-in person, through Real Agent's connector. " +
     "Give connector, account, action and the action's own inputs as input, each value from the routine in force, through the workflow plugin's section. " +
     "A read runs as it is. A write runs here only as its preview, with preview true, record_id and idempotency_key: it gives the payload and sends the system nothing that changes it. " +
     "To make the write, show it with the Real Agent connector's show_approval as { call: { function: \"system\", args } }, args as here without preview; the card's Yes runs it once. " +
@@ -47,7 +47,7 @@ export const SYSTEM_TOOL = {
   inputSchema: {
     type: "object",
     properties: {
-      connector: { type: "string", enum: ["shopify", "mintsoft", "vls", "farfill", "slack"], description: "The system." },
+      connector: { type: "string", enum: ["slack"], description: "The system." },
       account: { type: "string", description: "The account's name, as the firm named it when an administrator connected it. Every action names one, but slack's search, which takes accounts in its input." },
       action: { type: "string", description: "The connector's action, as its guide names it." },
       input: { type: "object", additionalProperties: true, description: "The action's own inputs, as the connector's guide gives them." },

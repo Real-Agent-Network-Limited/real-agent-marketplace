@@ -35,9 +35,9 @@ Read this before sections 1 and 2. A firm's owner sets Real Agent up with the bu
 `business-analyst:setup`, which makes the firm's project and signs the owner in. Before it runs, the
 owner has no project address or key to give, so this skill gives them no sign-in or `real-agent setup` step.
 
-The owner's install makes their folder, `~/real-agent`, and names `business-analyst:business-analyst` as
-its agent, with no sign-in. `check_plugins` gives it as `sessionFolder`. It is the owner's setup folder
-when all three hold:
+The owner's install makes their setup folder, `~/real-agent-admin`, and names `business-analyst:business-analyst`
+as its agent, with no sign-in. The website's steps make it the same way. An install made before made it as `~/real-agent`.
+`check_plugins` gives the session's folder as `sessionFolder`. It is the owner's setup folder when all three hold:
 
 - `hasActorFile` is false, and the plugin has only its page tools, `run_code` and `check_plugins`;
 - `agent` is `business-analyst:business-analyst`;
@@ -53,6 +53,13 @@ connected again as "Connect a folder again" says.
   `business-analyst:setup` with the `Skill` tool, and follows it. It asks for no email, project address
   or publishable key, and gives no sign-in or `real-agent setup` command.
 - **Evidence:** `check_plugins`'s `sessionFolder`, and the setup skill's first step.
+
+Once the owner is signed in, setup makes their work folder beside the setup folder, whose agent is
+`assistant:assistant`, signed in as them with the same saved sign-in: `~/real-agent`, or `~/real-agent-work` when
+`~/real-agent` is the setup folder or another folder. An owner set up before makes it with
+`real-agent setup --work-folder --folder <setup folder>`, which refuses a folder whose agent is not the business
+analyst, and a work folder already made. `check_plugins` gives the setup folder's `sessionFolder.workFolder`, and the
+work folder's `sessionFolder.setupFolder`. A work folder is signed in, so it is never taken for the owner's setup folder.
 
 **AI guided:** the agent says this is the owner's setup folder, and hands over to the setup skill, which guides the owner from there.
 

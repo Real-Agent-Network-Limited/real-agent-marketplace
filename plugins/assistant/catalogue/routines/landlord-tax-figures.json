@@ -1,0 +1,259 @@
+{
+ "title": "Routine: Quarterly landlord tax figures",
+ "payload": {
+  "model_kind": "proposed_target",
+  "source_version": "",
+  "source_status": "Real Agent's routine",
+  "description": "Real Agent's routine for preparing each opted-in landlord's quarterly UK property figures for Making Tax Digital from the agency's own records. The agency reads it back in its interview, changes what it does differently, and saves its own version. Real Agent never contacts HMRC, and staff approve each send.",
+  "graph": {
+   "format_version": 1,
+   "nodes": [
+    {
+     "id": "r",
+     "type": "routine",
+     "label": "Quarterly landlord tax figures",
+     "attributes": {
+      "reference": "0.1",
+      "operation": "lettings",
+      "basis": "intended",
+      "name": "landlord-tax-figures"
+     }
+    },
+    {
+     "id": "s",
+     "type": "start",
+     "label": "A tax quarter ends: 5 July, 5 October, 5 January or 5 April",
+     "attributes": {
+      "reference": "0.0"
+     }
+    },
+    {
+     "id": "a1",
+     "type": "activity",
+     "label": "Read the landlords who opted in",
+     "attributes": {
+      "reference": "1",
+      "action": "find",
+      "performed_by": "agent",
+      "approval": "",
+      "settings": {
+       "in": "master",
+       "table": "landlord",
+       "each": true
+      },
+      "description": "Finds each landlord whose mtd_figures is yes, in the CRM or the landlord master list."
+     }
+    },
+    {
+     "id": "k1",
+     "type": "rule",
+     "label": "Only a landlord who opted in gets a pack",
+     "attributes": {
+      "reference": "R1",
+      "description": "Only a landlord whose mtd_figures is yes goes on to the next steps."
+     }
+    },
+    {
+     "id": "a2",
+     "type": "activity",
+     "label": "Prepare each pack",
+     "attributes": {
+      "reference": "2",
+      "action": "run_skill",
+      "performed_by": "agent",
+      "approval": "",
+      "runs_on": "device",
+      "settings": {
+       "skill": "landlord-mtd",
+       "map": "MTD category map: lettings"
+      },
+      "description": "Builds each landlord's year-to-date workbook and figures file from the agency's records, split by each owner's share."
+     }
+    },
+    {
+     "id": "k2",
+     "type": "rule",
+     "label": "A joint property with no share recorded is handed over",
+     "attributes": {
+      "reference": "R2",
+      "description": "A jointly owned property is handed to staff by name when its shares are missing or don't add up to 100%. Its owners' packs wait for it."
+     }
+    },
+    {
+     "id": "k3",
+     "type": "rule",
+     "label": "Each pack lists the costs the agency can't see",
+     "attributes": {
+      "reference": "R3",
+      "description": "Each pack says it covers only what the agency handled, and lists the costs the landlord must add, such as mortgage interest."
+     }
+    },
+    {
+     "id": "a3",
+     "type": "activity",
+     "label": "Staff check the exceptions",
+     "attributes": {
+      "reference": "3",
+      "action": "by_hand",
+      "performed_by": "lettings_manager",
+      "approval": "",
+      "settings": {
+       "what": "Check each property handed over and each landlord held back. Record the missing share, or put the export right, in the CRM, and say when it is done.",
+       "save": true
+      },
+      "description": "A lettings manager checks each property handed over and each landlord held back, and records the missing share in the CRM."
+     }
+    },
+    {
+     "id": "a4",
+     "type": "activity",
+     "label": "Staff approve and send each pack",
+     "attributes": {
+      "reference": "4",
+      "action": "draft_message",
+      "performed_by": "lettings_manager",
+      "approval": "lettings_manager",
+      "settings": {
+       "to": "<email>, or the landlord's accountant where figures_to is accountant",
+       "subject": "Your property figures to <quarter_end>",
+       "points": [
+        "the period, from 6 April to the quarter end",
+        "the figures, in plain words",
+        "the workbook and figures file attached",
+        "that the figures cover only what the agency handled",
+        "the costs the landlord must add themselves, from the pack's Read first sheet",
+        "that the landlord or their accountant checks them, adds to them and submits them; the agency submits nothing to HMRC"
+       ],
+       "save": true
+      },
+      "description": "A lettings manager reads each pack's email and sends it from the firm's mailbox, with the workbook and figures file attached."
+     }
+    },
+    {
+     "id": "k4",
+     "type": "rule",
+     "label": "Nothing is sent without staff approval",
+     "attributes": {
+      "reference": "R4",
+      "description": "The agent sends nothing. A lettings manager approves each send by sending it themselves from the firm's mailbox."
+     }
+    },
+    {
+     "id": "e",
+     "type": "end",
+     "label": "Each landlord's pack sent or handed over",
+     "attributes": {
+      "reference": "0.9"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "p-s",
+     "source": "s",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "p-a1",
+     "source": "a1",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "p-a2",
+     "source": "a2",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "p-a3",
+     "source": "a3",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "p-a4",
+     "source": "a4",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "p-e",
+     "source": "e",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "f-s-a1",
+     "source": "s",
+     "target": "a1",
+     "type": "flow",
+     "attributes": {}
+    },
+    {
+     "id": "f-a1-a2",
+     "source": "a1",
+     "target": "a2",
+     "type": "flow",
+     "attributes": {}
+    },
+    {
+     "id": "f-a2-a3",
+     "source": "a2",
+     "target": "a3",
+     "type": "flow",
+     "attributes": {}
+    },
+    {
+     "id": "f-a3-a4",
+     "source": "a3",
+     "target": "a4",
+     "type": "flow",
+     "attributes": {}
+    },
+    {
+     "id": "f-a4-e",
+     "source": "a4",
+     "target": "e",
+     "type": "flow",
+     "attributes": {}
+    },
+    {
+     "id": "d-k1-a1",
+     "source": "k1",
+     "target": "a1",
+     "type": "dependency",
+     "attributes": {}
+    },
+    {
+     "id": "d-k2-a2",
+     "source": "k2",
+     "target": "a2",
+     "type": "dependency",
+     "attributes": {}
+    },
+    {
+     "id": "d-k3-a2",
+     "source": "k3",
+     "target": "a2",
+     "type": "dependency",
+     "attributes": {}
+    },
+    {
+     "id": "d-k4-a4",
+     "source": "k4",
+     "target": "a4",
+     "type": "dependency",
+     "attributes": {}
+    }
+   ]
+  }
+ }
+}
