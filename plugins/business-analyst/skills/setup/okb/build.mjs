@@ -82,7 +82,7 @@ export const FUNCTIONS = [
   { name: "source-pull", verify_jwt: false, files: ["index.ts"], shared: [...INTAKE, "net.ts"] },
   { name: "source-watch", verify_jwt: false, files: ["index.ts"], shared: [...new Set([...INTAKE, ...FEED, ...IMAP])] },
   { name: "source-alert", verify_jwt: false, files: ["index.ts"] },
-  { name: "okb-mail", verify_jwt: true, files: ["index.ts", "mail.ts", "send.ts"], shared: [...new Set([...IMAP, ...EXTRACT])] },
+  { name: "okb-mail", verify_jwt: true, files: ["index.ts", "mail.ts", "send.ts", "connector-key.ts"], shared: [...new Set([...IMAP, ...EXTRACT])] },
   { name: "source-query", verify_jwt: true, files: ["index.ts", "query.ts", "take.ts"], shared: INTAKE },
 ];
 

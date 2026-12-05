@@ -54,10 +54,12 @@ connected again as "Connect a folder again" says.
   or publishable key, and gives no sign-in or `real-agent setup` command.
 - **Evidence:** `check_plugins`'s `sessionFolder`, and the setup skill's first step.
 
-Once the owner is signed in, setup makes their work folder beside the setup folder, whose agent is
-`assistant:assistant`, signed in as them with the same saved sign-in: `~/real-agent`, or `~/real-agent-work` when
-`~/real-agent` is the setup folder or another folder. An owner set up before makes it with
-`real-agent setup --work-folder --folder <setup folder>`, which refuses a folder whose agent is not the business
+Once the owner is signed in, setup makes their work folder beside the setup folder. Its agent is
+`assistant:assistant`, and it is signed in as them with the same saved sign-in. It is `~/real-agent`, or
+`~/real-agent-work` when `~/real-agent` is the setup folder or another folder.
+
+An owner set up before makes it with
+`real-agent setup --work-folder --folder <setup folder>`. That refuses a folder whose agent is not the business
 analyst, and a work folder already made. `check_plugins` gives the setup folder's `sessionFolder.workFolder`, and the
 work folder's `sessionFolder.setupFolder`. A work folder is signed in, so it is never taken for the owner's setup folder.
 
