@@ -862,9 +862,10 @@ async function syncSteps(argv, { cwd = process.cwd(), home = homedir(), say, run
   say(lastLine(update));
   if (update.status !== 0) return 1;
   // A plugin under its old name is no longer in a marketplace that lists the new names, and has no update. The update
-  // runs first, so a plugin that needed okb needs knowledge-base before okb goes.
+  // runs first, so a plugin that needed okb needs knowledge-base before okb goes. The business-analyst plugin is never
+  // updated: this run uninstalls it below, and a release that no longer lists it would fail its update.
   const renamed = listsNewNames(listedPlugins(local)) ? Object.keys(RENAMED_PLUGINS) : [];
-  const plugins = updatePlugins(local, run, undefined, new Set([...workflows.removed.map(([name]) => name), ...renamed]));
+  const plugins = updatePlugins(local, run, undefined, new Set([...workflows.removed.map(([name]) => name), ...renamed, ANALYST_PLUGIN]));
   if (plugins.missing) { say("The claude command was not found. Open a new terminal, and run real-agent sync again."); return 1; }
   const moved = moveRenamedPlugins({ home, configDir, listed: listedPlugins(local), run });
   // A new name the move installs, or tried to, is not named as missing from the release's installs.

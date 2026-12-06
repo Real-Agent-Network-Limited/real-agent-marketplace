@@ -2,7 +2,7 @@
 // folder the knowledge-base plugin's settings name.
 //
 // At SessionStart it writes the session's entry in okb-marketplace/<ref>.sync-check.json, beside the copy, and calls
-// updateLines: when the Plugins scope holds a newer signed release, it starts real-agent sync in the background and says so,
+// updateLines: when the Plugins scope holds a newer signed release, or any signed release on a computer with no copy yet, it starts real-agent sync in the background and says so,
 // with the release's notes; after a background run that stopped, it names the run's last line and the command to run
 // by hand. At UserPromptSubmit it does the same once an hour; between those checks it reads only the files beside the
 // copy. At the first prompt after a background run that ended since the session started, it tells the person once:
@@ -12,7 +12,8 @@
 //
 // At SessionStart it also tells Real Agent's connector, once a UTC day for each person, that the person used Real Agent in
 // Claude Code (reportSeen, POST /api/seen), for the firm's count of active seats. It says nothing to the person about it.
-import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { stdin, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -35,6 +36,7 @@ export function writeCheck(file, session, entry, now = Date.now()) {
   const sessions = { ...readChecks(file), [session]: entry };
   const kept = Object.fromEntries(Object.entries(sessions).filter(([, e]) => now - Date.parse(e?.checked ?? 0) < DAY));
   const part = `${file}.${process.pid}`;
+  mkdirSync(dirname(file), { recursive: true });
   writeFileSync(part, `${JSON.stringify({ sessions: kept }, null, 2)}\n`);
   renameSync(part, file);
 }

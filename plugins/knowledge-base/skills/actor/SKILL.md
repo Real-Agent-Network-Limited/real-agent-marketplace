@@ -279,7 +279,7 @@ own. The actor's permissions, and the person's yes before each upload, decide wh
 | `read_file` | reads one file in the agent folder or in a folder within it, and gives the agent its content, or lists a folder there, as "Reading a file" describes |
 | `copy_to_agent_folder` | copies one file from a folder added to the session when it started into a new file directly in the agent folder, for an upload or a page tool, as "A folder added to the session" describes |
 | `check_plugins` | at the start of a session: each plugin installed from the real-agent marketplace that is behind the newest release in the Plugins scope, and what the session's folder holds, as "Connect a folder again" describes. It changes nothing |
-| `update_plugins` | runs `real-agent sync` as the person, only when they ask to update their plugins. The plugin's `plugin-updates` hook already runs it in the background when a newer release is there, and says so; the agent runs no second one while it does |
+| `update_plugins` | runs `real-agent sync` as the person, only when they ask to update their plugins. The plugin's `plugin-updates` hook already runs it in the background when a newer release is there, or when this computer has no copy yet, and says so; the agent runs no second one while it does |
 | `embed_files` | runs `real-agent embed` as the person, only after their yes, as the records skill's section 23 says: it makes file search's vectors on this computer for the parts waiting in the scopes where they may open files and add or change them |
 
 The plugin's page tools draw and print pages in the agent folder from what OKB returns. The
