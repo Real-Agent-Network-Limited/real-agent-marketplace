@@ -28,7 +28,7 @@
 </style>
 <section class="qc">
   <div class="bp-head" data-brand-logo><h2 id="qc-title">Real Agent</h2></div>
-  <div id="qc-body"><p class="bp-sub">Loading…</p></div>
+  <div id="qc-body"><p class="bp-sub wk-loading">Loading…</p></div>
 </section>
 <script>
 // The question, list and new-items card, which show_card gives its data in _meta.card_data. The question card shows the
@@ -105,13 +105,15 @@ function attachmentHtml(a) {
     (a.path ? '<span class="bp-why">Saved as ' + esc(a.path) + "</span>" : '<span class="bp-why">' + esc(SKIPPED_TEXT[a.skipped] || "not saved") + "</span>") + "</li>";
 }
 
-/** A new item's row: its class, sender or title and source, its summary, its date, scope, why and due as chips, then
+/** A new item's row: its class, sender or title and source, its summary, its date, scope, why, due and the routine it
+ *  starts as chips, then
  *  each reason, each file it updates and each attachment as a sub-row. */
 function itemHtml(it) {
   var chips = [{ label: "Date", value: it.date }];
   if (it.scope) chips.push({ label: "Scope", value: it.scope });
   if (it.why) chips.push({ label: "Why", value: it.why });
   if (it.due) chips.push({ label: "Due", value: it.due });
+  if (it.routine && it.routine.title) chips.push({ label: "Starts", value: it.routine.title });
   var subs = (it.reasons || []).map(function (r) { return '<li class="qc-sub"><span class="bp-why">' + esc(r) + "</span></li>"; })
     .concat((it.related || []).map(function (r) { return '<li class="qc-sub"><span class="bp-why">New version of ' + esc(r.name) + "</span></li>"; }))
     .concat((it.attachments || []).map(attachmentHtml));

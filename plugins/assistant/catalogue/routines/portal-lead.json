@@ -1,0 +1,193 @@
+{
+ "title": "Routine: Portal lead",
+ "payload": {
+  "model_kind": "proposed_target",
+  "source_version": "",
+  "source_status": "Real Agent's routine",
+  "description": "Real Agent's routine for keeping each lead a property portal sends an agency, and giving its follow-up to a person as a task. The agency reads it back in its interview, fills in its portals' sender domains and alert words, names the scope and the person who answers leads, and saves its own version. Each lead is kept in the agency's lead list.",
+  "graph": {
+   "format_version": 1,
+   "nodes": [
+    {
+     "id": "r",
+     "type": "routine",
+     "label": "Portal lead",
+     "attributes": {
+      "reference": "0.1",
+      "operation": "sales and lettings",
+      "basis": "intended",
+      "name": "portal-lead"
+     }
+    },
+    {
+     "id": "s",
+     "type": "start",
+     "label": "A property portal's lead alert arrives in the agency's mailbox",
+     "attributes": {
+      "reference": "0.0",
+      "description": "The agency's copy, saved in Routines, gives this start its on_item: source mail, its portals' sender domains, and the words their lead alerts' subjects hold. Until then, no alert starts this routine."
+     }
+    },
+    {
+     "id": "a1",
+     "type": "activity",
+     "label": "Read the lead and find its row",
+     "attributes": {
+      "reference": "1",
+      "action": "find",
+      "performed_by": "agent",
+      "approval": "",
+      "settings": {
+       "in": "master",
+       "table": "lead",
+       "match": "<email>"
+      },
+      "description": "Reads the enquirer's name, email and phone, the property, the portal, what they asked for and the day from the alert. Finds the lead's row by the enquirer's email."
+     }
+    },
+    {
+     "id": "k1",
+     "type": "rule",
+     "label": "One row for one enquirer and one property",
+     "attributes": {
+      "reference": "R1",
+      "description": "An alert from the same email about the same property updates that lead's row. Any other alert is a new row."
+     }
+    },
+    {
+     "id": "a2",
+     "type": "activity",
+     "label": "Save the lead",
+     "attributes": {
+      "reference": "2",
+      "action": "save_record",
+      "performed_by": "agent",
+      "approval": "",
+      "settings": {
+       "in": "master",
+       "table": "lead",
+       "fields": {
+        "enquirer_name": "<enquirer_name>",
+        "email": "<email>",
+        "phone": "<phone>",
+        "property": "<property>",
+        "portal": "<portal>",
+        "enquiry_type": "<enquiry_type>",
+        "received_at": "<received_at>",
+        "answered": false
+       }
+      },
+      "description": "Saves the lead's row, or updates the row step 1 found."
+     }
+    },
+    {
+     "id": "a3",
+     "type": "activity",
+     "label": "Give the follow-up to the person who answers leads",
+     "attributes": {
+      "reference": "3",
+      "action": "assign_task",
+      "performed_by": "agent",
+      "approval": "",
+      "settings": {
+       "scope": "",
+       "assignee": "",
+       "title": "Answer <enquirer_name> about <property>",
+       "description": "<enquirer_name> asked for <enquiry_type> about <property>, through <portal>. Reply to <email> or call <phone>.",
+       "done_when": "The enquirer has an answer, and the lead's answered is yes.",
+       "due_days": 1
+      },
+      "description": "Saves a task to answer the enquirer, assigned to the person the agency names, in the scope it names."
+     }
+    },
+    {
+     "id": "e",
+     "type": "end",
+     "label": "The lead is kept and its follow-up is someone's task",
+     "attributes": {
+      "reference": "0.9"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "p-s",
+     "source": "s",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "p-a1",
+     "source": "a1",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "p-a2",
+     "source": "a2",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "p-a3",
+     "source": "a3",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "p-e",
+     "source": "e",
+     "target": "r",
+     "type": "part_of",
+     "attributes": {}
+    },
+    {
+     "id": "f-s-a1",
+     "source": "s",
+     "target": "a1",
+     "type": "flow",
+     "attributes": {}
+    },
+    {
+     "id": "f-a1-a2",
+     "source": "a1",
+     "target": "a2",
+     "type": "flow",
+     "attributes": {}
+    },
+    {
+     "id": "f-a2-a3",
+     "source": "a2",
+     "target": "a3",
+     "type": "flow",
+     "attributes": {}
+    },
+    {
+     "id": "f-a3-e",
+     "source": "a3",
+     "target": "e",
+     "type": "flow",
+     "attributes": {}
+    },
+    {
+     "id": "d-k1-a1",
+     "source": "k1",
+     "target": "a1",
+     "type": "dependency",
+     "attributes": {}
+    },
+    {
+     "id": "d-k1-a2",
+     "source": "k1",
+     "target": "a2",
+     "type": "dependency",
+     "attributes": {}
+    }
+   ]
+  }
+ }
+}

@@ -92,7 +92,7 @@ button.hc-row:first-child { border-top: 0; }
   <p class="hc-asked" id="hc-asked" aria-live="polite"></p>
   <div>
     <div class="hc-tabs" role="tablist" id="hc-tabs"></div>
-    <div id="hc-panels"><p class="hc-line" id="hc-reading">Loading…</p></div>
+    <div id="hc-panels"><p class="hc-line wk-loading" id="hc-reading">Loading…</p></div>
   </div>
 </section>
 <script>
@@ -302,7 +302,7 @@ window.addEventListener("message", function (e) {
   request(m.method, m.params).then(function (r) { reply(r); }, function (err) { reply(null, err.message); });
 });
 function listTasks(tab) {
-  form(tab, '<div class="hc-out"><p class="hc-line">Loading…</p></div>');
+  form(tab, '<div class="hc-out"><p class="hc-line wk-loading">Loading…</p></div>');
   callTool("task_list", {}, "view-tasks").then(function (r) {
     if (r.isError) return out(tab, refusal(textOf(r)));
     var t = r.structuredContent.tasks;
@@ -339,7 +339,7 @@ function taskForm(tab) {
   };
 }
 function openTask(tab, id) {
-  form(tab, '<div class="hc-out"><p class="hc-line">Loading…</p></div>');
+  form(tab, '<div class="hc-out"><p class="hc-line wk-loading">Loading…</p></div>');
   callTool("task_open", { record_id: id }, "open-task").then(function (r) {
     if (r.isError) return out(tab, refusal(textOf(r)));
     drawTask(tab, r.structuredContent);

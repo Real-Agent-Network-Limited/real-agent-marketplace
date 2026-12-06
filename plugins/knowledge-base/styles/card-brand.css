@@ -27,6 +27,20 @@ section[data-brand-logo] > .brand-mark { margin: 0 0 2px; }
 .bp-band .brand-mark .f { fill: var(--brand-band-ink); }
 .bp-band .brand-mark .s { stroke: var(--brand-band-ink); }
 
+/* The mark moves as on the website. mark.css scales its dots in as the card opens. While the card is loading, a lime dot
+   with an ink edge pulses beside "Loading…", and the header's lime dot pulses at the same pace. On hover, the dots ripple
+   corner to corner: the card's script adds .wave to each dot with its delay in --wd. As the pointer moves, the script
+   turns the lime dot toward it and leans the dots near it. With reduced motion, nothing moves. */
+.wk-loading::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; vertical-align: 0;
+  border-radius: 50%; background: var(--brand-accent); box-shadow: 0 0 0 1.5px var(--brand-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .wk-loading::before { animation: mark-lit 1.2s ease-in-out infinite; }
+  body:has(.wk-loading) svg.brand-mark > circle:last-child { animation-duration: .7s, 1.2s; }
+  svg.brand-mark .f circle.wave { animation: dot-wave .55s cubic-bezier(.2, .8, .2, 1) var(--wd, 0s) both; }
+  svg.brand-mark .f circle, svg.brand-mark > circle:last-child { transition: translate .12s linear; }
+}
+@keyframes dot-wave { 0% { transform: none; } 40% { transform: scale(1.45); } 100% { transform: none; } }
+
 /* The kit's parts, which any card's page may use. */
 .bp-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
 .bp-head h2 { margin: 0; font: 700 22px/1.2 var(--brand-heading-font); letter-spacing: -.01em; flex: 1 1 240px; overflow-wrap: anywhere; color: var(--brand-ink); }

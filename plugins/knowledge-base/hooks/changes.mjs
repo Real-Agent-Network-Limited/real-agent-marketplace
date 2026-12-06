@@ -48,7 +48,8 @@ export function itemText(value, max) {
 
 /** A new item as the agent shows it, from okb_waiting_items' item and its triage. Who it is from or its title and each
  *  file name keep 200 characters, the summary 160 and why 240. A suspect item also holds the reasons the intake gave,
- *  shows its sender's address alone and holds no web address. */
+ *  shows its sender's address alone and holds no web address. An item that starts a routine holds it, as { record_id,
+ *  title }. */
 export function cardItem(item) {
   const t = item?.triage && typeof item.triage === "object" ? item.triage : {};
   const reasons = (Array.isArray(item?.suspect) ? item.suspect : []).map(r => itemText(r?.why, 240)).filter(Boolean);
@@ -67,6 +68,8 @@ export function cardItem(item) {
       filename: itemText(a?.filename, 200), size: a?.size, ...(a?.path ? { path: a.path } : a?.skipped ? { skipped: a.skipped } : {}),
     })),
     ...(t.class === "suspect" ? { reasons } : {}),
+    ...(t.class !== "suspect" && t.routine && typeof t.routine.record_id === "string" && itemText(t.routine.title, 200)
+      ? { routine: { record_id: t.routine.record_id, title: itemText(t.routine.title, 200) } } : {}),
   });
 }
 

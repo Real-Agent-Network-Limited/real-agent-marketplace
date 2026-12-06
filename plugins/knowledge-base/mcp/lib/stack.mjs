@@ -331,7 +331,8 @@ export function fillRoutine(modelRecord, profileRecord, answers = {}, region = n
  * profile's services hold one of them; otherwise it is left out, with why. Each part the list keeps a code for gives a
  * source, read through the chosen option's Real Agent connector, where the list has one for it, or a text field for the
  * code, kept by hand. A source names the account the firm connected, from accounts, keyed by connector. add holds
- * fields the owner adds to a list, keyed by its table. Returns { ok, proposals, left_out } or a refusal with questions.
+ * fields the owner adds to a list, keyed by its table. A list that holds personal data, such as leads, is marked private,
+ * and is proposed in a private scope the owner chooses. Returns { ok, proposals, left_out } or a refusal with questions.
  */
 export function fillMasterLists(listsRecord, profileRecord, catalogueRecord, chosen = {}, accounts = {}, add = {}) {
   const lists = (nodesOf(listsRecord) ?? []).filter(n => n?.type === "master_list").map(n => n.attributes ?? {});
@@ -370,7 +371,8 @@ export function fillMasterLists(listsRecord, profileRecord, catalogueRecord, cho
           meaning: `${String(code.meaning).replace("{system}", system)} It is kept by hand, since no Real Agent connector reads it.` });
       }
     }
-    proposals.push({ table: list.table, meaning: list.meaning, fields, sources, reason: `Real Agent's starter master list, for ${attrs.agency ?? business[0].label ?? "the agency"}` });
+    proposals.push({ table: list.table, meaning: list.meaning, fields, sources, reason: `Real Agent's starter master list, for ${attrs.agency ?? business[0].label ?? "the agency"}`,
+      ...(list.private === true ? { private: true } : {}) });
   }
   if (problems.length || asked.size) {
     const parts = [...problems, ...[...asked].map(q => `the owner has not answered "${q}"`)];

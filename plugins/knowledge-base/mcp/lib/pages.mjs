@@ -749,7 +749,7 @@ export function createTools({ agentFolder = null, readBrand = null }) {
         const b = writeInside(sources, Buffer.from(`${JSON.stringify(p.sources, null, 2)}\n`));
         if (!b.ok) return b;
         proposals.push({ table: p.table, meaning: p.meaning, reason: p.reason, fields: p.fields.map(f => `${f.field} (${f.type})`),
-          sources: p.sources.map(x => `${x.system} ${x.account}`), fields_file: a.file, sources_file: b.file });
+          sources: p.sources.map(x => `${x.system} ${x.account}`), fields_file: a.file, sources_file: b.file, ...(p.private ? { private: true } : {}) });
       }
       return { ok: true, proposals, left_out: made.left_out };
     }

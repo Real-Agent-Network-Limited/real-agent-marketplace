@@ -1,6 +1,6 @@
 {
   "title": "Starter master lists",
-  "description": "Real Agent's starter master lists for an estate agency: suppliers always, conveyancers for an agency that does sales, and landlords and their ownership shares for an agency that offers its landlords quarterly tax figures. The agency's CRM stays the record of its properties, applicants, vendors and landlords. Each list is a proposal the owner approves, filled for the agency's chosen systems with the knowledge-base plugin's fill_master_lists.",
+  "description": "Real Agent's starter master lists for an estate agency: suppliers always, conveyancers for an agency that does sales, landlords and their ownership shares for an agency that offers its landlords quarterly tax figures, and the leads its portals send. The agency's CRM stays the record of its properties, applicants, vendors and landlords. Each list is a proposal the owner approves, filled for the agency's chosen systems with the knowledge-base plugin's fill_master_lists.",
   "lists": [
     {
       "table": "supplier",
@@ -63,6 +63,25 @@
         { "field": "ownership_share", "type": "number", "required": true, "meaning": "The landlord's share of the property, as a percentage, such as 50. Its owners' shares add up to 100." }
       ],
       "codes": { "crm": { "field": "property_code", "meaning": "The property's code in {system}." } },
+      "sources": {}
+    },
+    {
+      "table": "lead",
+      "meaning": "One enquiry from a person about one property, such as a request for a viewing or for details, that a property portal or the agency's website sends the agency.",
+      "when": { "services_any": ["sales", "lettings"] },
+      "otherwise": "The agency does neither sales nor lettings, so no portal sends it leads.",
+      "private": true,
+      "fields": [
+        { "field": "enquirer_name", "type": "text", "required": true, "meaning": "The name of the person who asked." },
+        { "field": "email", "type": "email", "required": false, "meaning": "The enquirer's email address." },
+        { "field": "phone", "type": "phone", "required": false, "meaning": "The enquirer's phone number." },
+        { "field": "property", "type": "text", "required": true, "meaning": "The property the enquiry is about, as its address or the portal's listing name." },
+        { "field": "portal", "type": "text", "required": false, "meaning": "The portal or website the enquiry came from." },
+        { "field": "enquiry_type", "type": "text", "required": true, "meaning": "What the enquirer asked for: a viewing, details, a valuation, or a call back after a missed call." },
+        { "field": "received_at", "type": "date", "required": true, "meaning": "The day the enquiry arrived." },
+        { "field": "answered", "type": "true or false", "required": true, "meaning": "Whether the agency has answered the enquirer." }
+      ],
+      "codes": {},
       "sources": {}
     }
   ]
