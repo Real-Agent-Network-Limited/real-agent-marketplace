@@ -2,12 +2,14 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import { folderFiles, isRealAgentFolder } from './folder.ts'
+import { REAL_AGENT_ICON_PNG, REAL_AGENT_ICON_SVG } from './icon.ts'
 import { makeColors } from './make-colors.js'
 import { HELP_TEXT, HOME_TEXT, LOOK } from './look.mjs'
 
 const { theme } = makeColors(LOOK)
 
-// Real Agent's look and its Dashboard and Help buttons, drawn only in a Real Agent folder. Dashboard sends "What is
+// Real Agent's look and its row above the prompt, drawn only in a Real Agent folder, on the right: Real Agent's mark, then
+// the Dashboard and Help buttons. Dashboard sends "What is
 // outstanding?" as the person, which draws the home card. Help sends "Help" as the person, which draws the help card: a
 // tile for each thing the person can do with Real Agent, each sending its request. While real-agent work runs the firm's device jobs on this computer, the
 // row also says "Helping with N jobs", read every few seconds from the lock file it holds in the folder.
@@ -81,14 +83,19 @@ export const register: Register = on => {
     }
     const { Box, Button, Text } = $.ui.resolve(e)
     const jobs = await read($, helping)
+    const mark =
+      e.surface === 'terminal'
+        ? $.ui.resolve(e).Image({ key: 'icon', source: { png: REAL_AGENT_ICON_PNG }, columns: 2, rows: 1, alt: ' ' })
+        : $.ui.resolve(e).Svg({ source: REAL_AGENT_ICON_SVG, alt: 'Real Agent', width: 18, height: 18 })
 
     // The app's own button, as measured in the Claude desktop app: rounded, one line tall, and a label the app makes
     // readable in light and dark. A colour of our own around it left the label unreadable in one mode or the other.
     return (
-      <Box flexDirection="row">
+      <Box flexDirection="row" justifyContent="flex-end" alignItems="center" gap="sm">
+        {mark}
         <Button key="dashboard" label="Dashboard" onPress={() => void $.prompt.submit({ text: HOME_TEXT, asUser: true })} />
         <Button key="help" label="Help" onPress={() => void $.prompt.submit({ text: HELP_TEXT, asUser: true })} />
-        {jobs > 0 ? <Text key="helping" dimColor> {helpingLine(jobs)}</Text> : null}
+        {jobs > 0 ? <Text key="helping" dimColor>{helpingLine(jobs)}</Text> : null}
       </Box>
     )
   })
