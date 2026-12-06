@@ -56,12 +56,12 @@ export const PUBLIC_MARKETPLACE = "Real-Agent-Network-Limited/real-agent-marketp
 const RAW = `https://raw.githubusercontent.com/${PUBLIC_MARKETPLACE}/main/install`;
 // The SHA-256 of install/install.sh and install/install.ps1, which each install command checks before it runs the script.
 // scripts/pin-install.mjs writes them.
-const INSTALL_SH_SHA256 = "da0241d610fa7d45bd1b869d256167ea5562bb42a2725f8b03d9869e094f4bf5";
-const INSTALL_PS1_SHA256 = "42231f7f496dc2f8655da8eebbc71a2daa30ac4a2670daa9ced1c11c2a9fe07f";
+const INSTALL_SH_SHA256 = "67a30489e3eec746efd412e647bf337725511215bf6a2a406188c011617c0112";
+const INSTALL_PS1_SHA256 = "ab4e66c6720d4dc058e1e5510ecb38328d3d9af1947fa27ebb2ec12d5a80e67a";
 
-/** The agent an invited person's folder works with: the business analyst for an administrator, and otherwise none named,
- * so real-agent setup gives the assistant. */
-export const agentFor = template => template === "administrator" ? "business-analyst:business-analyst" : null;
+/** The agent an invited person's folder works with: none named, for an administrator too, so real-agent setup gives the
+ * assistant, which does the administrator's work for an administrator. */
+export const agentFor = () => null;
 
 /**
  * The commands a person runs to set up their folder and sign in, with the project's address and publishable key, which is

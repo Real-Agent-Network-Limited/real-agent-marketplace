@@ -2,8 +2,7 @@
 
 Real Agent's plugins for estate agents. Each firm keeps its Real Agent knowledge base in its own Supabase project. Supabase is the online database service that holds it. The knowledge base's technical name is OKB, short for organisational knowledge base. The plugins are:
 
-- `business-analyst`: the business analyst, the agent of the firm's owner and administrators. It sets up Real Agent with the owner, adds staff and gives them their roles, and interviews the firm's people about their workflows.
-- `assistant`: the assistant, every member of staff's agent, and the skills every firm gets.
+- `assistant`: the assistant, the one agent everyone in the firm works with, and the skills every firm gets. It sets up Real Agent with the owner. For an administrator it adds staff and gives them their roles. It interviews the firm's people about their workflows.
 - `knowledge-base`: the sign-in, the `real-agent` command, and the tools each agent uses in the knowledge base.
 
 ## Getting set up
@@ -19,22 +18,22 @@ The owner is the person at the firm who will own the Supabase account and become
 On macOS:
 
 ```sh
-cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "da0241d610fa7d45bd1b869d256167ea5562bb42a2725f8b03d9869e094f4bf5  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --owner
+cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "67a30489e3eec746efd412e647bf337725511215bf6a2a406188c011617c0112  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --owner
 ```
 
 On Ubuntu 22.04 or later and Debian 12 or later, which don't come with `curl`:
 
 ```sh
-sudo apt install -y curl && cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "da0241d610fa7d45bd1b869d256167ea5562bb42a2725f8b03d9869e094f4bf5  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --owner
+sudo apt install -y curl && cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "67a30489e3eec746efd412e647bf337725511215bf6a2a406188c011617c0112  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --owner
 ```
 
 On Windows:
 
 ```powershell
-cd ~; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '42231f7f496dc2f8655da8eebbc71a2daa30ac4a2670daa9ced1c11c2a9fe07f') { powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 Real-Agent-Network-Limited/real-agent-marketplace --owner } else { Write-Error 'install.ps1 does not match its checksum, and was not run.' }
+cd ~; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq 'ab4e66c6720d4dc058e1e5510ecb38328d3d9af1947fa27ebb2ec12d5a80e67a') { powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 Real-Agent-Network-Limited/real-agent-marketplace --owner } else { Write-Error 'install.ps1 does not match its checksum, and was not run.' }
 ```
 
-The script installs the programs and the plugins, as section 3 says. It then makes your setup folder, `real-agent-admin` in your home folder, and makes the business analyst that folder's agent. It does not sign you in, since there is no project to sign in to yet. Give `--folder <folder>` for another folder, outside any Git repository.
+The script installs the programs and the plugins, as section 3 says. It then makes your folder, `real-agent-admin` in your home folder, and makes the assistant that folder's agent. It does not sign you in, since there is no project to sign in to yet. Give `--folder <folder>` for another folder, outside any Git repository.
 
 It ends with "Start a new Code session on" the folder. Quit and reopen the Claude desktop app. Start a new Code session on `~/real-agent-admin`, and type:
 
@@ -42,13 +41,13 @@ It ends with "Start a new Code session on" the folder. Quit and reopen the Claud
 Set up Real Agent
 ```
 
-Before you type it, create a free account at supabase.com. The business analyst then gives you one command.
+Before you type it, create a free account at supabase.com. The assistant then gives you one command.
 
-Click Run on it, and paste a Supabase access token. Make it at supabase.com/dashboard/account/tokens: name it, choose the shortest expiry, choose Organization under Resource access, and keep Full access. The command asks your firm's name and which Supabase project to use, or creates one in London. It asks for the setup key Real Agent sent you. It builds everything, and asks your name, email and a password you choose. It then makes your work folder, `~/real-agent`, with the assistant, signed in as you with the same sign-in, for your routines and records. Your setup folder stays for setup, staff, grants and approvals. It ends with a short summary. The business analyst never sees, asks for or types a password, a secret key, a setup key or a token.
+Click Run on it, and paste a Supabase access token. Make it at supabase.com/dashboard/account/tokens: name it, choose the shortest expiry, choose Organization under Resource access, and keep Full access. The command asks your firm's name and which Supabase project to use, or creates one in London. It asks for the setup key Real Agent sent you. It builds everything, and asks your name, email and a password you choose. It signs you in to that folder, which you keep for setup, staff and grants, and for your routines and records. It ends with a short summary. The assistant never sees, asks for or types a password, a secret key, a setup key or a token.
 
 ### 2. Each member of staff, after setup
 
-Once setup has finished, the firm's administrator adds each member of staff with their business analyst. The administrator then gives the member of staff two things:
+Once setup has finished, the firm's administrator adds each member of staff with their assistant. The administrator then gives the member of staff two things:
 
 - a one-time invitation code, such as `K7QM-3XRD-W9PA`, which works once, for 7 days;
 - the command for their computer, with their email, the project's address and its publishable key filled in.
@@ -56,19 +55,19 @@ Once setup has finished, the firm's administrator adds each member of staff with
 The command, with those values in place of the angle brackets, on macOS:
 
 ```sh
-cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "da0241d610fa7d45bd1b869d256167ea5562bb42a2725f8b03d9869e094f4bf5  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join
+cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "67a30489e3eec746efd412e647bf337725511215bf6a2a406188c011617c0112  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join
 ```
 
 On Ubuntu and Debian, which don't come with `curl`:
 
 ```sh
-sudo apt install -y curl && cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "da0241d610fa7d45bd1b869d256167ea5562bb42a2725f8b03d9869e094f4bf5  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join
+sudo apt install -y curl && cd ~ && curl -fsSLO https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.sh && echo "67a30489e3eec746efd412e647bf337725511215bf6a2a406188c011617c0112  install.sh" | shasum -a 256 -c && bash install.sh Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join
 ```
 
 On Windows:
 
 ```powershell
-cd ~; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '42231f7f496dc2f8655da8eebbc71a2daa30ac4a2670daa9ced1c11c2a9fe07f') { powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join } else { Write-Error 'install.ps1 does not match its checksum, and was not run.' }
+cd ~; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Real-Agent-Network-Limited/real-agent-marketplace/main/install/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq 'ab4e66c6720d4dc058e1e5510ecb38328d3d9af1947fa27ebb2ec12d5a80e67a') { powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 Real-Agent-Network-Limited/real-agent-marketplace --email <email> --url <project address> --key <publishable key> --join } else { Write-Error 'install.ps1 does not match its checksum, and was not run.' }
 ```
 
 The script installs the programs and the plugins, then sets up the folder `real-agent` in your home folder with `real-agent setup`. The sign-in asks for your invitation code. Then it asks you to choose a password, twice. The password stays hidden as you type it, and goes only to your firm's Supabase project. Save it in your password manager. A wrong code, or one that has run out, is refused, and after five wrong tries the code stops working. Ask your administrator for a new one.
@@ -102,7 +101,7 @@ On macOS, it installs Homebrew first, and installs the programs with it. It asks
 
 It checks each file it downloads against the checksum it holds. On macOS and Linux, it downloads each installer it runs into a new folder that only you can open, and removes the folder when it ends. It writes each program's own output to a log in your temporary folder, and names the log when a step fails.
 
-It then adds this marketplace, and installs the `knowledge-base`, `assistant` and `business-analyst` plugins from it, with one line for each. Last, it runs `real-agent setup`, which prints each step as it does it.
+It then adds this marketplace, and installs the `knowledge-base` and `assistant` plugins from it, with one line for each. Last, it runs `real-agent setup`, which prints each step as it does it.
 
 The script never asks for or keeps a password. Only the sign-in asks, at its own prompt.
 

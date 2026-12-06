@@ -179,7 +179,7 @@ export async function ownerSignIn({ url: knownUrl, key, folder, inSetup = false 
   const codeFile = join(folder, OWNER_CODE_FILE);
   let code;
   try { code = readFileSync(codeFile, "utf-8").trim(); } catch { code = ""; }
-  if (!code) throw new Error(`${folder} holds no sign-in code. Ask your business analyst to carry on with setup.`);
+  if (!code) throw new Error(`${folder} holds no sign-in code. Ask your assistant to carry on with setup.`);
   const ref = refFromUrl(url) ?? await ask("Project reference: ");
   if (!PROJECT_REF.test(ref)) throw new Error(`${ref} is not a project reference.`);
   say("Choose your own sign-in to your firm's Real Agent knowledge base. Your password goes only to your firm's Supabase project.");
@@ -206,7 +206,7 @@ export async function ownerSignIn({ url: knownUrl, key, folder, inSetup = false 
   writeSession(ref, email, { projectRef: ref, url, publishableKey: key, email, refreshToken: session.body.refresh_token });
   writeActorFile(folder, { projectRef: ref, email });
   rmSync(codeFile, { force: true });
-  // Real Agent's one-time codes that okb-setup could not send to Real Agent, for the business analyst's summary to give
+  // Real Agent's one-time codes that okb-setup could not send to Real Agent, for the assistant's setup summary to give
   // the owner, readable by the owner alone. An empty list is saved too: every code reached Real Agent.
   if (Array.isArray(made.real_agent_codes)) {
     const file = join(folder, REAL_AGENT_CODE_FILE);
@@ -214,7 +214,7 @@ export async function ownerSignIn({ url: knownUrl, key, folder, inSetup = false 
     try { chmodSync(file, 0o600); } catch {}
   }
   // Run by real-agent setup --owner, setup goes on in the same run, so the owner is not sent back yet.
-  say(inSetup ? `Signed in as ${email}.` : `Signed in as ${email}. Go back to your business analyst and type: done`);
+  say(inSetup ? `Signed in as ${email}.` : `Signed in as ${email}. Go back to your assistant and type: done`);
   return email;
 }
 

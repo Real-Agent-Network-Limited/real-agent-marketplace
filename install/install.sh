@@ -14,13 +14,13 @@
 # the same programs with apt, Node.js 26 from nodejs.org's own Linux build, Claude Code's command-line tool with
 # Anthropic's installer and Google Chrome from Google's apt repository, never with Homebrew. whisper.cpp has no apt
 # package, so on Linux it is left to the person, with the line that says how. It then adds the marketplace, turns on
-# Claude Code's automatic updates for it, installs the knowledge-base, assistant and business-analyst plugins from it, and runs
+# Claude Code's automatic updates for it, installs the knowledge-base and assistant plugins from it, and runs
 # the knowledge-base plugin's `real-agent.mjs setup` with the options given. real-agent setup makes the person's folder, ~/real-agent unless
 # --folder names another, signs in as --email, and runs real-agent sync, which installs the firm's own release of its
 # plugins in place of the public copy.
 #
 # --owner is the firm's owner's first run, before the firm has a Supabase project. real-agent setup --owner --folder-only makes the folder,
-# ~/real-agent-admin unless --folder names another, the owner's setup folder, and names the business analyst, business-analyst:business-analyst, as its agent, and neither signs in nor runs
+# ~/real-agent-admin unless --folder names another, the owner's folder, and names the assistant, assistant:assistant, as its agent, and neither signs in nor runs
 # real-agent sync. It ends: "Start a new Code session on <folder>, and type: Set up Real Agent".
 #
 # This script never asks for or keeps a password. real-agent setup's sign-in asks for the person's password at its own
@@ -60,14 +60,14 @@ if [ "$owner" = 1 ]; then
 else
   case "$email" in ?*@?*) ;; *) echo "--email is needed: the work email your administrator gave you."; echo "The firm's owner, before the firm has a project, gives --owner instead."; echo "$USAGE"; exit 2 ;; esac
 fi
-# The owner's folder is their setup folder, ~/real-agent-admin: setup makes their work folder, ~/real-agent, beside it.
+# The owner's folder is ~/real-agent-admin, which the assistant works in.
 if [ "$owner" = 1 ]; then default_folder="$HOME/real-agent-admin"; else default_folder="$HOME/real-agent"; fi
 case "$folder" in ""|-*) folder="$default_folder" ;; esac
 case "$folder" in "~/"*) folder="$HOME/${folder#\~/}" ;; esac
 
 # The name of Real Agent's marketplace in Claude Code, which each plugin's id ends with.
 MARKETPLACE_NAME="real-agent"
-PLUGINS="knowledge-base assistant business-analyst"
+PLUGINS="knowledge-base assistant"
 
 # Each download, pinned, with its SHA-256. A test checks Node.js's line against the knowledge-base plugin's project.json.
 HOMEBREW_URL="https://raw.githubusercontent.com/Homebrew/install/be041513824fd2666a0e93cf5c3b0ca3bb0eb4b6/install.sh"
@@ -479,7 +479,7 @@ for a in ${args[@]+"${args[@]}"}; do
     setup+=("$a")
   fi
 done
-# The owner's folder alone: the business analyst gives the owner real-agent setup --owner, which sets Real Agent up, once the
+# The owner's folder alone: the assistant gives the owner real-agent setup --owner, which sets Real Agent up, once the
 # owner has a Supabase account.
 if [ "$owner" = 1 ]; then setup+=("--folder-only"); fi
 echo "Setting up your folder with real-agent setup."

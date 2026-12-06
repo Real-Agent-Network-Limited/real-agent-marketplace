@@ -11,13 +11,13 @@
 # installer. It downloads whisper.cpp's whisper-bin-x64.zip and its model, ggml-base.bin, to %LOCALAPPDATA%\okb\whisper.
 # It prints one line for each: installed, already there, or failed with the command to run by hand. It refreshes its
 # own PATH after each install. It then adds the marketplace, turns on Claude Code's automatic updates for it, installs
-# the knowledge-base plugin with whisper.cpp's paths in its settings, then the assistant and business-analyst plugins, and runs the
+# the knowledge-base plugin with whisper.cpp's paths in its settings, then the assistant plugin, and runs the
 # knowledge-base plugin's `real-agent.mjs setup` with the options given. real-agent setup makes the person's folder, %USERPROFILE%\real-agent unless
 # --folder names another, signs in as --email, and runs real-agent sync, which installs the firm's own release of its
 # plugins in place of the public copy.
 #
 # --owner is the firm's owner's first run, before the firm has a Supabase project. real-agent setup --owner --folder-only makes the folder,
-# %USERPROFILE%\real-agent-admin unless --folder names another, the owner's setup folder, and names the business analyst, business-analyst:business-analyst, as its agent, and neither signs in nor runs
+# %USERPROFILE%\real-agent-admin unless --folder names another, the owner's folder, and names the assistant, assistant:assistant, as its agent, and neither signs in nor runs
 # real-agent sync. It ends: "Start a new Code session on <folder>, and type: Set up Real Agent".
 #
 # This script never asks for or keeps a password. real-agent setup's sign-in asks for the person's password at its own
@@ -56,12 +56,12 @@ if ($Owner) {
   Write-Host "The firm's owner, before the firm has a project, gives --owner instead."
   Write-Host $Usage; exit 2
 }
-# The owner's folder is their setup folder, ~/real-agent-admin: setup makes their work folder, ~/real-agent, beside it.
+# The owner's folder is ~/real-agent-admin, which the assistant works in.
 if (-not $Folder -or $Folder.StartsWith('-')) { $Folder = Join-Path $HOME $(if ($Owner) { 'real-agent-admin' } else { 'real-agent' }) }
 
 # The name of Real Agent's marketplace in Claude Code, which each plugin's id ends with.
 $MarketplaceName = 'real-agent'
-$Plugins = @('knowledge-base', 'assistant', 'business-analyst')
+$Plugins = @('knowledge-base', 'assistant')
 
 # Each download, pinned, with its SHA-256. A test checks Node.js's line against the knowledge-base plugin's project.json.
 $NodeVersion = '26.12.0'
@@ -400,7 +400,7 @@ foreach ($option in $Options) {
     Write-Host "$Folder is already signed in, so your password stays as it is."
   } else { $Setup += $option }
 }
-# The owner's folder alone: the business analyst gives the owner real-agent setup --owner, which sets Real Agent up, once the
+# The owner's folder alone: the assistant gives the owner real-agent setup --owner, which sets Real Agent up, once the
 # owner has a Supabase account.
 if ($Owner) { $Setup += '--folder-only' }
 $node = Find-Node26

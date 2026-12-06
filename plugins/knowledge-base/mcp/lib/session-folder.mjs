@@ -28,58 +28,6 @@ export function agentSetting(folder) {
   } catch { return null; }
 }
 
-// The owner's two folders, both signed in as them: the setup folder, whose agent is the business analyst, for setup and
-// administration, and the work folder, whose agent is the assistant, for routines and records. A new owner's setup folder
-// is ~/real-agent-admin and their work folder ~/real-agent. An owner set up before keeps ~/real-agent as the setup folder,
-// and their work folder is ~/real-agent-work.
-export const SETUP_AGENT = "business-analyst:business-analyst";
-export const WORK_AGENT = "assistant:assistant";
-export const WORK_FOLDERS = ["real-agent", "real-agent-work"];
-
-const pathOf = path => real(path) ?? path;
-
-/** True when the folder is the person's work folder: signed in as them on the project, with the assistant. */
-export function isWorkFolder(folder, ref, email) {
-  const actor = readActorFile(folder);
-  return Boolean(actor?.ok && actor.value.project_ref === ref && actor.value.auth_email === email && agentSetting(folder) === WORK_AGENT);
-}
-
-/**
- * Where the owner's work folder goes, beside their setup folder: ~/real-agent, or ~/real-agent-work when ~/real-agent is
- * the setup folder or another folder. `{ folder, there }` names it, with `there` true when it is already their work
- * folder, and null when both places hold other folders. An existing folder is never taken over.
- */
-export function chooseWorkFolder(setupFolder, ref, email, home = homedir()) {
-  const setupPath = pathOf(setupFolder);
-  const places = WORK_FOLDERS.map(name => join(home, name)).filter(path => !samePath(pathOf(path), setupPath));
-  const there = places.find(path => existsSync(path) && isWorkFolder(path, ref, email));
-  if (there) return { folder: there, there: true };
-  const free = places.find(path => !existsSync(path));
-  return free ? { folder: free, there: false } : null;
-}
-
-/** The person's setup folder, a folder directly in the home folder whose agent is the business analyst, signed in as
- * them on the project, or null. ~/real-agent-admin comes first. */
-export function findSetupFolder(ref, email, home = homedir()) {
-  let names = [];
-  try { names = readdirSync(home).sort((a, b) => (b === "real-agent-admin") - (a === "real-agent-admin") || a.localeCompare(b)); } catch { return null; }
-  for (const name of names) {
-    const path = join(home, name);
-    if (!isDir(path) || agentSetting(path) !== SETUP_AGENT) continue;
-    const actor = readActorFile(path);
-    if (actor?.ok && actor.value.project_ref === ref && actor.value.auth_email === email) return pathOf(path);
-  }
-  return null;
-}
-
-/** The command that makes the work folder from the setup folder, for the person's shell. */
-function workFolderCommand(setupFolder, platform) {
-  const q = shellQuote(platform);
-  return platform === "win32"
-    ? `node "$env:USERPROFILE\\.claude\\plugins\\marketplaces\\real-agent\\plugins\\knowledge-base\\cli\\real-agent.mjs" setup --work-folder --folder ${q(setupFolder)}`
-    : `node ~/.claude/plugins/marketplaces/real-agent/plugins/knowledge-base/cli/real-agent.mjs setup --work-folder --folder ${q(setupFolder)}`;
-}
-
 /** True for a folder `real-agent setup` made: a sessions folder with `.uploaded.json` or a session copy in it, or an uploads
  * folder, which setup made before the folder was the only folder, in a folder directly inside the home folder. A web
  * project's own uploads folder elsewhere is not taken for one. */
@@ -202,11 +150,11 @@ export function ownEmail(configDir = configFolder()) {
   } catch { return null; }
 }
 
-/** The agent a folder's name points to: the business analyst, the administrators' agent, for a folder named for an administrator. */
-export const agentByName = folder => {
-  const name = folder.split(/[\\/]/).filter(Boolean).pop()?.toLowerCase() ?? "";
-  return name.includes("admin") ? "business-analyst:business-analyst" : "assistant:assistant";
-};
+/** The agent a folder is connected again with when nothing names one: the assistant, every person's agent, the owner's
+ * and an administrator's too. */
+export const agentByName = () => "assistant:assistant";
+/** The agent an owner's or administrator's folder named before the assistant did their work. */
+export const OLD_ADMIN_AGENT = "business-analyst:business-analyst";
 
 /**
  * The actor skill's command that connects the folder again, for this computer's system, with each value found filled
@@ -225,8 +173,9 @@ export function reconnectCommand(folder, { setting = null, earlier, configDir, p
   const email = fromEarlier ?? own;
   const emailFrom = !email ? null : fromEarlier ? "the folder's earlier sessions" : "the knowledge-base plugin's settings";
   const named = [setting, earlier?.agent].find(a => typeof a === "string" && AGENT_NAME.test(a));
-  const agent = named ?? agentByName(folder);
-  const agentFrom = named === setting && setting ? "the folder's agent setting" : named ? "the folder's earlier sessions" : "the folder's name";
+  // The business analyst's old name connects the folder again with the assistant, which does its work now.
+  const agent = named === OLD_ADMIN_AGENT ? agentByName(folder) : named ?? agentByName(folder);
+  const agentFrom = named === setting && setting ? "the folder's agent setting" : named ? "the folder's earlier sessions" : "Real Agent's one agent";
   const q = shellQuote(platform);
   const options = `--email ${q(email)} --agent ${q(agent)}`;
   const command = !email ? null : platform === "win32"
@@ -261,20 +210,6 @@ export function sessionFolderStatus(session, { agentFolders = [], configDir = co
   if (!status.connected && status.madeBySetup) {
     status.earlier = earlierSessions(path, configDir);
     status.reconnect = reconnectCommand(path, { setting: agent, earlier: status.earlier, configDir, platform });
-  }
-  // The owner's other folder: from the setup folder, the work folder, and the command that makes it when it is not made
-  // yet, with a null path when both its places hold other folders; from a work folder, the person's setup folder, only
-  // when they have one, so a member of staff's folder gives none.
-  if (actor?.ok) {
-    const { project_ref: ref, auth_email: email } = actor.value;
-    if (agent === SETUP_AGENT) {
-      const work = chooseWorkFolder(path, ref, email, home);
-      status.workFolder = !work ? { path: null, made: false } : work.there ? { path: pathOf(work.folder), made: true }
-        : { path: work.folder, made: false, command: workFolderCommand(path, platform) };
-    } else if (agent === WORK_AGENT) {
-      const setup = findSetupFolder(ref, email, home);
-      if (setup) status.setupFolder = setup;
-    }
   }
   status.uploadProblems = uploadProblems(path);
   return status;

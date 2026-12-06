@@ -44,7 +44,7 @@ export const REAL_AGENT_CODE_FILE = ".okb-real-agent-code";
 
 /**
  * The hosted functions, in the order setup deploys them. okb-setup runs the setup files; the file search
- * functions follow, each with every file it imports; then okb-invite, which stays, for the business analyst's invitations,
+ * functions follow, each with every file it imports; then okb-invite, which stays, for an administrator's invitations,
  * okb-join, where an invited person spends their code and chooses their password, password-reset, which gives an
  * administrator a person's reset code, okb-upgrade, which applies Real Agent's
  * signed upgrades for Real Agent's own actor, login-open, which opens a shared login for the Login card alone, as Real

@@ -1,12 +1,18 @@
-// Keeps the assistant and the business analyst to the knowledge-base plugin's tools, every Claude in Chrome tool outside
+// Keeps the assistant, and the agents it replaced, to the knowledge-base plugin's tools, every Claude in Chrome tool outside
 // Supabase's pages, for the assistant every connector and plugin the person has
 // but those REFUSED_SERVERS and SUPABASE_TOOLS name, and the built-in tools in BUILT_IN, beside each agent's disallowedTools. Every other MCP tool is refused,
 // the Supabase connector's among them, since it reaches past OKB's grants. Read reads a skill's own files, inside the
 // installed plugins' folder, and the files in each folder added to the session. Glob and Grep search those added folders
 // alone, and copy_to_agent_folder copies a file from one into the agent folder. For run_code, from any agent or session,
 // on any server whose tool is named run_code, it saves those folders for the session's folder, and run_code reads them alone. Reads the tool
-// call from stdin, as Claude Code's PreToolUse hooks receive it; any other agent's calls go ahead. The business analyst is
-// held in every folder, before, during and after setup, since real-agent setup --owner does setup's work on the owner's computer.
+// call from stdin, as Claude Code's PreToolUse hooks receive it; any other agent's calls go ahead. The assistant is held in
+// every folder, before, during and after setup, since real-agent setup --owner does setup's work on the owner's computer.
+// No tool is gated by an agent's name: invite_person, connect and call_function naming okb-invite or password-reset reach
+// the server, which refuses anyone who is not an administrator, in its own words. The agent that may call them also reads
+// the person's email, chat and other connectors, so each call that adds a person or gives a reset code is put to the
+// person in Claude Code's permission prompt first, with what it would do, whatever agent or session makes it: text the
+// agent read never does either on its own. connect takes no key and opens nothing, and a system's keys are typed on the
+// connector setup card alone, so it runs as it is.
 // one-issue.mjs, agent-folder-edit.mjs and connector-agreed.mjs take their agents from AGENTS here.
 //
 // A connector's tools go ahead only on its own server, and only once the person has agreed in the session. The first
@@ -42,11 +48,6 @@ export const OKB = ["whoami", "rpc", "call_function", "upload_file", "list_files
   "draw_graph", "draw_search", "draw_board", "draw_state_machine", "state_machine_payload", "draw_reference", "draw_sop", "report_page", "print_pdf",
   "embed_pictures", "check_text", "fit_stack", "fill_routine", "fill_master_lists", "update_plugins", "embed_files", "work_jobs", "export_records", "mail_download_attachment", "watch_folders", "to_parquet", "query_copies", "check_plugins", "copy_to_agent_folder", "create_workbook", "edit_workbook", "copy_samples", "check_embedding", "run_code",
   "invite_person", "system", "connect", "master_load"];
-// The okb tools only the business analyst, the administrators' agent, uses: invite_person, which adds a person through the
-// okb-invite hosted function, and connect, which opens the page where an administrator connects a system's account.
-// call_function naming okb-invite is the same call as invite_person, and is the business analyst's alone too, as is
-// call_function naming password-reset, which gives a person's reset code.
-export const ADMIN_ONLY = { tools: ["invite_person", "connect"], functions: ["okb-invite", "password-reset"], agent: "business-analyst:business-analyst" };
 
 // Claude in Chrome's server, the same in a terminal and in the desktop app. Both agents may use every one of its tools. They
 // open no Supabase address with navigate, alone or inside browser_batch, work in no tab last seen at a Supabase address or
@@ -496,12 +497,13 @@ export function connectorState(session, dir = tmpdir()) {
 }
 
 // The agent_type Claude Code gives each agent, and what its refusals call it.
-// The assistant alone uses the person's connectors and plugins, as decision 2.34 gives it.
+// The assistant uses the person's connectors and plugins, as decision 2.34 gives it.
 export const AGENTS = {
   "assistant:assistant": { name: "assistant", connectors: true },
-  // The assistant's old name, held to the same rules while a computer the move has not finished still has it.
+  // The assistant's old names, held to its rules while a computer real-agent sync has not moved still has them: the
+  // database operator, and the business analyst, whose work the assistant now does.
   "real-agent:database-operator": { name: "assistant", connectors: true },
-  "business-analyst:business-analyst": { name: "business analyst", connectors: false },
+  "business-analyst:business-analyst": { name: "assistant", connectors: true },
 };
 
 // The built-in tools both agents use. Any other, such as one a later Claude Code adds, is refused. Read, Glob and Grep
@@ -521,11 +523,11 @@ const BUILT_IN = ["Skill", "Write", "Edit", "WebSearch", "WebFetch", "ToolSearch
 // folder of the person's own, is refused. A call that passes is still put to the person in Claude Code's own prompt,
 // with the folder and the first message, so an agent misled by what it read never starts a session unseen.
 export const WRAP_UP = "mcp__ccd_turn__wrap_up", START_SESSION = "mcp__ccd_session__start_session";
-export const START_SESSION_REFUSED = "starts a session only once the person says yes, with initiation user_asked, use_worktree false, a first message of one line of at most 200 characters, with no character the prompt cannot show, and the full path of a Real Agent folder in your home folder as cwd. Before the owner's folder is signed in, its first message is /business-analyst:setup.";
+export const START_SESSION_REFUSED = "starts a session only once the person says yes, with initiation user_asked, use_worktree false, a first message of one line of at most 200 characters, with no character the prompt cannot show, and the full path of a Real Agent folder in your home folder as cwd. Before a folder is signed in, its first message is /assistant:setup.";
 // The longest first message start_session takes, so Claude Code's prompt shows the person all of it.
 export const START_PROMPT_MAX = 200;
 // The owner's folder's agent, its actor file, and the first message of a session started there before it is signed in.
-export const OWNER_AGENT = "business-analyst:business-analyst", ACTOR_FILE = ".okb-actor.json", SETUP_PROMPT = "/business-analyst:setup";
+export const OWNER_AGENT = "assistant:assistant", ACTOR_FILE = ".okb-actor.json", SETUP_PROMPT = "/assistant:setup";
 // What marks a Real Agent folder, which real-agent setup and real-agent sign-in write and no agent may: a folder's .claude settings, which
 // name its agent and its permissions, and its actor file. Otherwise an agent could make any folder look like one, and
 // start a session there with start_session.
@@ -616,9 +618,9 @@ export function startSessionFolder(input, home = homedir()) {
   try {
     const agent = JSON.parse(readFileSync(join(folder, ".claude", "settings.json"), "utf8"))?.agent;
     if (typeof agent !== "string" || !Object.hasOwn(AGENTS, agent.trim())) return null;
-    // The owner's folder before setup: the business analyst's, with no actor file yet. The one session started there is
-    // setup's, so its first message is the setup skill, and nothing else a misled agent might pass.
-    if (agent.trim() === OWNER_AGENT && !existsSync(join(folder, ACTOR_FILE)) && input.prompt !== SETUP_PROMPT) return null;
+    // A folder before setup, the owner's, with no actor file yet. The one session started there is setup's, so its first
+    // message is the setup skill, and nothing else a misled agent might pass. The assistant's old names count as it.
+    if (AGENTS[agent.trim()].name === "assistant" && !existsSync(join(folder, ACTOR_FILE)) && input.prompt !== SETUP_PROMPT) return null;
     return folder;
   } catch { return null; }
 }
@@ -679,9 +681,21 @@ export function searchAllowed(tool, input, added = []) {
   return inside(input?.path, added, true);
 }
 
-/** Whether the agent may call the tool, with the call's input: true for any agent but these two; otherwise only their own
- * tools, invite_person and call_function naming okb-invite for the business analyst alone, and a connector's
- * tools on its own server, given the desktop ids the session has marked. A connector's tool still needs the person's
+// The administrator's calls each run only after the person's own yes in the permission prompt: adding a person and giving
+// a reset code.
+export const ADMIN_CALLS = { tools: ["invite_person"], functions: ["okb-invite", "password-reset"] };
+
+/** The permission prompt's words for an administrator's call on the knowledge-base server, or null for any other call. */
+export function adminAsk(name, input = {}) {
+  const shown = JSON.stringify(input ?? {});
+  if (name === "invite_person") return `Add a person to your firm's knowledge base, with these details, in full: ${shown}. Allow it only if you asked for this.`;
+  if (name === "call_function" && ADMIN_CALLS.functions.includes(String(input?.name ?? "").trim()))
+    return `Call ${String(input.name).trim()}, which ${String(input.name).trim() === "password-reset" ? "gives a password reset code" : "adds a person"}, with these details, in full: ${shown}. Allow it only if you asked for this.`;
+  return null;
+}
+
+/** Whether the agent may call the tool, with the call's input: true for any agent but the assistant and its old names;
+ * otherwise only its own tools, and a connector's tools on its own server, given the desktop ids the session has marked. A connector's tool still needs the person's
  * agreement in the session, which the hook asks for. */
 export function allowed(agentType, toolName, marked = {}, input = {}) {
   if (!AGENTS[agentType]) return true;
@@ -691,8 +705,6 @@ export function allowed(agentType, toolName, marked = {}, input = {}) {
   const [, server = "", ...rest] = String(toolName).split("__");
   const tool = rest.join("__");
   if (rest.length === 1 && server !== "" && CARD_ONLY.includes(tool)) return false;
-  if (server === SERVER && agentType !== ADMIN_ONLY.agent
-    && (ADMIN_ONLY.tools.includes(tool) || (tool === "call_function" && ADMIN_ONLY.functions.includes(String(input?.name ?? "").trim())))) return false;
   // Real Agent's connector's tools, on a server that is neither refused nor marked as Supabase's.
   if (realAgentTool(toolName, marked) && !REFUSED_SERVERS.some(r => r.test(server)) && !(marked?.supabase ?? []).includes(server)) return true;
   return (server === SERVER && OKB.includes(tool)) || server === CHROME
@@ -750,9 +762,7 @@ if (argv[1] && real(fileURLToPath(import.meta.url)) === real(argv[1])) {
     }
     const state = AGENTS[call?.agent_type]?.connectors ? marking : null;
     if (!allowed(call?.agent_type ?? "", tool, marking?.marked, call?.tool_input)) {
-      const adminOnly = server === SERVER && (ADMIN_ONLY.tools.includes(name) || name === "call_function");
-      deny(adminOnly ? `The ${who} adds no one, gives no reset code and connects no system: inviting a person, resetting a password and connecting a system are your administrator's, with their business analyst, @business-analyst:business-analyst.`
-        : tool === "mcp__ccd_turn__update_plan" ? `The ${who} does not keep a task list.`
+      deny(tool === "mcp__ccd_turn__update_plan" ? `The ${who} does not keep a task list.`
         : tool === START_SESSION ? `The ${who} ${START_SESSION_REFUSED}`
         : `The ${who} does not use ${tool}.`);
     }
@@ -791,6 +801,7 @@ if (argv[1] && real(fileURLToPath(import.meta.url)) === real(argv[1])) {
     // given here, whatever agent or session asks. list and remove run as they are.
     if (server === SERVER && name === "watch_folders" && call?.tool_input?.action === "add")
       ask(`Add ${JSON.stringify(String(call.tool_input.path ?? ""))} to your watched folders${call.tool_input.label ? `, as ${JSON.stringify(String(call.tool_input.label))}` : ""}? From now on, after each turn, its documents are sent to your own private scope in the knowledge base. Allow it to add the folder.`);
+    if (server === SERVER && adminAsk(name, call?.tool_input)) ask(adminAsk(name, call?.tool_input));
     if (tool === START_SESSION && who)
       ask(`Your ${who} asks to start a new session on ${startSessionFolder(call?.tool_input)}, with this first message, in full: ${JSON.stringify(call.tool_input.prompt)}. Allow it to start that session.`);
     process.exit(0);

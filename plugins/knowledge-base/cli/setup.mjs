@@ -9,7 +9,6 @@
 //   node real-agent.mjs setup [--folder <folder>] --email <email> --url <project URL> --key <publishable key> --join [--agent <plugin>:<agent>]
 //   node real-agent.mjs setup --owner --folder <folder>
 //   node real-agent.mjs setup --owner [--folder <folder>] --folder-only
-//   node real-agent.mjs setup --work-folder [--folder <setup folder>]
 //
 // --join is the first sign-in of a person their administrator added with a one-time invitation code: the sign-in asks
 // the code and the password they choose, twice, in place of a password someone gave them. Every other step is the same.
@@ -17,19 +16,15 @@
 // The folder is ~/real-agent unless --folder names another. A folder set up before under another name, such as
 // ~/okb, keeps working: run setup again with --folder naming it.
 //
-// --owner is the firm's owner's setup of Real Agent, and needs --folder: it makes the folder, names the firm
-// analyst as its agent and installs its plugin, then sets Real Agent up in one run through Supabase's Management API, as owner-setup.mjs describes,
+// --owner is the firm's owner's setup of Real Agent, and needs --folder: it makes the folder, names the assistant as its
+// agent and installs its plugin, then sets Real Agent up in one run through Supabase's Management API, as owner-setup.mjs describes,
 // and ends with real-agent sync in the folder. With --folder-only, as the install script runs it before the owner has a Supabase
 // account, it stops once the folder is made, and the owner then types "Set up Real Agent" in a session on the folder.
-// The owner's folder, their setup folder, is ~/real-agent-admin when --folder-only is given no --folder.
+// The owner's folder is ~/real-agent-admin when --folder-only is given no --folder.
 //
-// The owner has two folders, both signed in as them. The setup folder keeps the business analyst, for setup and
-// administration. The work folder has the assistant, for routines and records, as every member of staff has: it is
-// ~/real-agent, or ~/real-agent-work when ~/real-agent is the setup folder or another folder. Setup makes it once the
-// setup folder is signed in, with --owner and with --agent business-analyst:business-analyst, the website setup's
-// sign-in, from the same saved sign-in, with no second password. --work-folder makes it for an owner set up before,
-// run with --folder naming the setup folder, or in it. It refuses a folder whose agent is not the business analyst,
-// and a work folder already made.
+// Every person, the owner too, has one folder, whose agent is the assistant. The assistant does the administrator's work
+// for an administrator, and OKB refuses it to anyone else. An owner set up before has a second folder, a work folder,
+// which keeps working; no new one is made. --work-folder, which made it, now says so and changes nothing.
 //
 // Each step prints what it did, or that it was already done, so running it again is safe. A failed step
 // stops the run with Claude Code's or the sign-in's message, and every step before it stays done.
@@ -40,8 +35,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { accountEmail } from "../mcp/lib/session.mjs";
-import { readActor, readActorFile, writeActorFile } from "../mcp/lib/actor-file.mjs";
-import { agentSetting, chooseWorkFolder } from "../mcp/lib/session-folder.mjs";
+import { readActor } from "../mcp/lib/actor-file.mjs";
 import { nodeMismatch } from "./node-version.mjs";
 import { osMismatch } from "./os-version.mjs";
 import { ownerSetup } from "./owner-setup.mjs";
@@ -52,15 +46,15 @@ export const MARKETPLACE = resolve(HERE, "../../..");
 /** The marketplace's name in Claude Code, which each plugin's id ends with. */
 export const MARKETPLACE_NAME = "real-agent";
 export const DEFAULT_AGENT = "assistant:assistant";
-/** The agent of the owner's folder while OKB is set up. */
-export const OWNER_AGENT = "business-analyst:business-analyst";
+/** The agent of the owner's folder while OKB is set up, and after: the assistant, as every person's folder has. */
+export const OWNER_AGENT = DEFAULT_AGENT;
+/** The agent an owner's folder named before the assistant did the administrator's work. real-agent sync moves a folder
+ * that still names it to the assistant. */
+export const OLD_OWNER_AGENT = "business-analyst:business-analyst";
 /** The folder's name in the home folder when --folder is left out. */
 export const DEFAULT_FOLDER = "real-agent";
 /** The owner's setup folder's name in the home folder, when setup --owner --folder-only is given no --folder. */
 export const OWNER_FOLDER = "real-agent-admin";
-/** The owner's work folder's name in the home folder when ~/real-agent is taken, as by an owner's setup folder made before.
- * session-folder.mjs's WORK_FOLDERS holds both names, in the order they are tried. */
-export const WORK_FOLDER_ELSE = "real-agent-work";
 /** What the owner types in a session on their folder to start setup. */
 export const OWNER_PHRASE = "Set up Real Agent";
 
@@ -68,7 +62,6 @@ export const SETUP_USAGE = `Usage: node real-agent.mjs setup [--folder <folder>]
        node real-agent.mjs setup [--folder <folder>] --email <email> --url <project URL> --key <publishable key> --join [--agent <plugin>:<agent>]
        node real-agent.mjs setup --owner --folder <folder>
        node real-agent.mjs setup --owner [--folder <folder>] --folder-only
-       node real-agent.mjs setup --work-folder [--folder <setup folder>]
 
 setup sets up a folder for one person in their firm's OKB: the folder, ~/${DEFAULT_FOLDER} unless --folder
 names another, where you put files for your agent and your agent keeps its work, the agent the folder works with, ${DEFAULT_AGENT} unless --agent names another, that agent's plugin
@@ -81,19 +74,13 @@ the first password.
 --join is for a person their administrator added with a one-time invitation code. The sign-in asks for the code
 and a password you choose, twice, and needs --url and --key.
 
---owner is for the firm's owner. It makes the folder, names the business analyst, ${OWNER_AGENT}, as the
+--owner is for the firm's owner. It makes the folder, names the assistant, ${OWNER_AGENT}, as the
 folder's agent, and installs its plugin. Then it sets Real Agent up in one run: it asks for a Supabase access token,
 your firm's name, your name, your email and the password you choose, builds your Real Agent knowledge base in your
 Supabase project, and makes the settings of Real Agent's connector. Run it again after a stop, and it carries on.
-Once you are signed in, it makes your work folder, ~/${DEFAULT_FOLDER}, or ~/${WORK_FOLDER_ELSE} when ~/${DEFAULT_FOLDER} is taken,
-with the assistant, ${DEFAULT_AGENT}, signed in as you too: the setup folder is for setup, staff, grants and
-approvals, and the work folder for your routines and records. --folder-only stops once the folder is made,
-~/${OWNER_FOLDER} unless --folder names another, with no sign-in and no real-agent sync. The owner then types
-"${OWNER_PHRASE}" in a session opened on the folder.
-
---work-folder is for an owner set up before. Run with --folder naming your setup folder, the one your business analyst
-works in, or in that folder, it makes your work folder from that folder's own sign-in, with no password. It refuses a
-folder whose agent is not the business analyst, and a work folder already made.`;
+The assistant does everything in that one folder: setup, staff, grants and approvals, and your routines and records.
+--folder-only stops once the folder is made, ~/${OWNER_FOLDER} unless --folder names another, with no sign-in and no
+real-agent sync. The owner then types "${OWNER_PHRASE}" in a session opened on the folder.`;
 
 const VALUED = ["--email", "--folder", "--agent", "--url", "--key"];
 
@@ -231,38 +218,6 @@ function installPlugin(plugin, say) {
 }
 
 /**
- * Makes the owner's work folder from their setup folder's own sign-in: the folder, its agent setting naming the assistant,
- * the assistant's plugin, and its actor file naming the same project and email, so a session on it works as the same
- * person with no second password. The saved sign-in is one per project and email on this computer, so both folders use
- * it. With refuseIfThere, a work folder already made is a refusal, as setup --work-folder gives; otherwise it is said
- * and left as it is, so setup run again changes nothing. Returns the work folder.
- */
-export function makeWorkFolder(setupFolder, { home = homedir(), say, refuseIfThere = false }) {
-  const actor = readActorFile(setupFolder);
-  if (!actor) throw new StepFailed(`${setupFolder} is not signed in yet, so it has no sign-in to give your work folder. Finish setup there first.`);
-  if (!actor.ok) throw new StepFailed(actor.problem);
-  const { project_ref: ref, auth_email: email } = actor.value;
-  if (!signedIn(home, ref, email)) throw new StepFailed(`${email} is not signed in to project ${ref} on this computer. Sign ${setupFolder} in again, then run this again.`);
-  const chosen = chooseWorkFolder(setupFolder, ref, email, home);
-  if (!chosen) throw new StepFailed(`${join(home, DEFAULT_FOLDER)} and ${join(home, WORK_FOLDER_ELSE)} are both other folders, so your work folder has no place. Move one of them, and run this again.`);
-  if (chosen.there) {
-    if (refuseIfThere) throw new StepFailed(`Your work folder is already there: ${chosen.folder}. Start a new Code session on it for your routines and records.`);
-    say(`${chosen.folder} is already your work folder.`);
-    installPlugin(DEFAULT_AGENT.split(":")[0], say);
-  } else {
-    // Signed in before the plugin is installed, so a failed install leaves the work folder made, and a run again finds it.
-    makeFolder(chosen.folder, say);
-    writeAgentSetting(chosen.folder, DEFAULT_AGENT, say);
-    try { writeActorFile(chosen.folder, { projectRef: ref, email }); }
-    catch (err) { throw new StepFailed(`${chosen.folder} could not be signed in: ${err?.message ?? err}`); }
-    say(`${chosen.folder} is signed in as ${email}, with the same sign-in as ${setupFolder}.`);
-    installPlugin(DEFAULT_AGENT.split(":")[0], say);
-  }
-  say(`Your setup folder, ${setupFolder}, keeps the business analyst, for setup, staff, grants and approvals. Your work folder, ${chosen.folder}, has the assistant, for your routines and records.`);
-  return chosen.folder;
-}
-
-/**
  * Runs setup. `signInArgs` builds real-agent.mjs sign-in's arguments, and `signInPath` names the sign-in to run.
  * `syncArgs` is the node command line of real-agent sync, run in the folder once the folder is signed in.
  * Returns 0 when every step is done, 1 when a step failed, and 2 for a wrong command line. With --owner, and without
@@ -277,12 +232,12 @@ export function setup(argv, { home = homedir(), signInArgs, signInPath, syncArgs
   try {
     if (o.workFolder) {
       const folder = resolve(o.folder ?? process.cwd());
-      const agent = agentSetting(folder);
-      if (agent !== OWNER_AGENT) throw new StepFailed(`${folder} is not a setup folder: its agent is ${agent ?? "not named"}, not the business analyst, ${OWNER_AGENT}. Run this with --folder naming the folder your business analyst works in.`);
-      const work = makeWorkFolder(folder, { home, say, refuseIfThere: true });
-      say(`Done. Start a new Code session on ${work} for your routines and records.`);
+      say(`No work folder is needed: your folder, ${folder}, opens the assistant, which does everything the business analyst did, as well as your routines and records.`);
       return 0;
     }
+    // A command printed before the assistant did the administrator's work, such as an earlier invitation, names the
+    // business analyst: its folder gets the assistant, which does all the business analyst did.
+    if (o.agent === OLD_OWNER_AGENT) o.agent = OWNER_AGENT;
     const agents = marketplaceAgents(marketplace);
     if (!agents.includes(o.agent)) throw new StepFailed(`${o.agent} is not an agent in the ${MARKETPLACE_NAME} marketplace. Its agents are: ${agents.join(", ")}.`);
     const folder = resolve(o.folder ?? join(home, o.owner ? OWNER_FOLDER : DEFAULT_FOLDER));
@@ -291,9 +246,8 @@ export function setup(argv, { home = homedir(), signInArgs, signInPath, syncArgs
     installPlugin(o.agent.split(":")[0], say);
     if (o.owner) {
       if (!o.folderOnly) {
-        // Setup ends in the folder with real-agent sync, which installs the firm's own release of its plugins, and then
-        // makes the owner's work folder, with the assistant, from the same sign-in.
-        const endFolder = f => { runSync(syncArgs, f, say); makeWorkFolder(f, { home, say }); };
+        // Setup ends in the folder with real-agent sync, which installs the firm's own release of its plugins.
+        const endFolder = f => runSync(syncArgs, f, say);
         return ownerSetup(["--folder", folder], { say, endFolder });
       }
       say(`Done. Start a new Code session on ${folder}, and type: ${OWNER_PHRASE}`);
@@ -308,8 +262,6 @@ export function setup(argv, { home = homedir(), signInArgs, signInPath, syncArgs
       runSignIn(signInPath, signInArgs([...(o.newPassword ? ["--new-password"] : []), ...(o.join ? ["--join"] : []), ...where, "--folder", folder, "--email", o.email], o.email).slice(1), say);
     }
     runSync(syncArgs, folder, say);
-    // A folder for the business analyst, as the website setup's sign-in makes the owner's, gets the work folder beside it.
-    if (o.agent === OWNER_AGENT) makeWorkFolder(folder, { home, say });
     say(`Done. Start a new Code session on ${folder}, and type: who am I?`);
     return 0;
   } catch (err) {

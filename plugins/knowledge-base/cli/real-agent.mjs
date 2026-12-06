@@ -6,7 +6,6 @@
 //   node real-agent.mjs setup --folder <folder> --email <email> [--url <project URL> --key <publishable key>] [--agent <plugin>:<agent>] [--new-password]
 //   node real-agent.mjs setup --owner --folder <folder>
 //   node real-agent.mjs setup --owner [--folder <folder>] --folder-only
-//   node real-agent.mjs setup --work-folder [--folder <setup folder>]
 //   node real-agent.mjs sign-in [--new-password] [--url <project URL> --key <publishable key>] [--folder <folder> --email <email>]
 //   node real-agent.mjs sign-in --owner --url <project URL> --key <publishable key> --folder <setup folder>
 //   node real-agent.mjs sign-in --join --url <project URL> --key <publishable key> [--email <email>] [--folder <folder>]
@@ -51,7 +50,7 @@ import { createTools as databaseTools, TOOLS as DATABASE_TOOLS } from "../mcp/li
 import { createTools as pageTools, TOOLS as PAGE_TOOLS } from "../mcp/lib/pages.mjs";
 import { readActor } from "../mcp/lib/actor-file.mjs";
 import { shellQuote } from "../mcp/lib/shell-quote.mjs";
-import { makeWorkFolder, setup, SETUP_USAGE } from "./setup.mjs";
+import { setup, SETUP_USAGE } from "./setup.mjs";
 import { runSync, SYNC_USAGE } from "./sync.mjs";
 import { uninstall, UNINSTALL_USAGE } from "./uninstall.mjs";
 import { connectorSettings, CONNECTOR_SETTINGS_USAGE } from "./connector-settings.mjs";
@@ -66,7 +65,6 @@ import { loadModel } from "../mcp/lib/embedding.mjs";
 export const USAGE = `Usage: node real-agent.mjs setup [--folder <folder>] --email <email> [--url <project URL> --key <publishable key>] [--agent <plugin>:<agent>] [--new-password | --join]
        node real-agent.mjs setup --owner --folder <folder>
        node real-agent.mjs setup --owner [--folder <folder>] --folder-only
-       node real-agent.mjs setup --work-folder [--folder <setup folder>]
        node real-agent.mjs sign-in [--new-password] [--second-factor] [--url <project URL> --key <publishable key>] [--folder <folder> --email <email>]
        node real-agent.mjs sign-in --owner --url <project URL> --key <publishable key> --folder <setup folder>
        node real-agent.mjs sign-in --join --url <project URL> --key <publishable key> [--email <email>] [--folder <folder>]
@@ -84,17 +82,14 @@ export const USAGE = `Usage: node real-agent.mjs setup [--folder <folder>] --ema
 setup sets up a folder for one person in their firm's OKB: the folder, ~/real-agent unless --folder
 names another, where the person puts files for their agent and the agent keeps its work, the agent
 the folder works with, its plugin, and the person's sign-in. With --owner, it sets up the owner's folder for the
-business analyst, and sets Real Agent up for the firm in one run, through Supabase's Management API, with a Supabase
-access token typed at a hidden prompt, and makes the owner's work folder, with the assistant, from the same sign-in.
---folder-only makes the folder alone. --work-folder makes the work folder for an owner set up before, from the setup
-folder's own sign-in. node real-agent.mjs setup --help says more.
+assistant, and sets Real Agent up for the firm in one run, through Supabase's Management API, with a Supabase
+access token typed at a hidden prompt. --folder-only makes the folder alone. node real-agent.mjs setup --help says more.
 
 sign-in signs you in to your firm's OKB and asks for your password. In a folder you signed in with
 before, it signs you in again as that folder's person. --folder signs you in as --email, and saves the
 folder's actor file: a session opened on that folder works as that email. The first sign-in asks for the project's address and publishable key, unless --url
 and --key give them. --owner is the firm's owner's first sign-in, at the end of setup: it asks your name, your
-email and the password you choose, makes your sign-in with the code setup left in the folder, and then makes your
-work folder, with the assistant, signed in as you too. --join is your first
+email and the password you choose, and makes your sign-in with the code setup left in the folder. --join is your first
 sign-in with the invitation code your administrator gave you: it asks the code and a password you choose. With an
 authenticator app on your account, sign-in asks for its six-digit code after your password. --second-factor adds an
 authenticator app: it prints the secret and the otpauth:// address to add to the app, and asks for a code from it.
@@ -445,12 +440,6 @@ if (process.argv[1] && real(fileURLToPath(import.meta.url)) === real(resolve(pro
     try { args = signInArgs(process.argv.slice(3)); }
     catch (err) { process.stderr.write(`${err instanceof Error ? err.message : err}\n`); process.exit(1); }
     const ran = spawnSync(process.execPath, args, { stdio: "inherit" });
-    // The owner's first sign-in signs the setup folder in, and then the work folder beside it, from the same sign-in.
-    const words = process.argv.slice(3);
-    if (ran.status === 0 && words.includes("--owner") && words.includes("--folder")) {
-      try { makeWorkFolder(resolve(words[words.indexOf("--folder") + 1]), { say: line => process.stdout.write(`${line}\n`) }); }
-      catch (err) { process.stderr.write(`Your work folder was not made: ${err instanceof Error ? err.message : err} Your business analyst gives you the command that makes it.\n`); process.exit(1); }
-    }
     process.exit(ran.status ?? 1);
   } else {
     let options;
