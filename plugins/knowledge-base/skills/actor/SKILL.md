@@ -47,8 +47,9 @@ connected again as "Connect a folder again" says.
 
 - **Responsible:** the firm's owner.
 - **Person:** none in this skill. They carry on with setup.
-- **The agent:** calls `check_plugins` before any step of section 1 or 2 in a folder with no sign-in. In the
-  owner's setup folder, it says in one sentence that this is the owner's setup folder. Then it loads
+- **The agent:** calls `check_plugins` before any step of section 1 or 2 in a folder with no sign-in. When the person
+  says their firm already uses Real Agent, or asks to sign in, it follows "Sign in to a firm already set up" below, and
+  none of this section. Otherwise, in the owner's setup folder, it says in one sentence that this is the owner's setup folder. Then it loads
   `assistant:setup` with the `Skill` tool, and follows it. It asks for no email, project address
   or publishable key, and gives no sign-in or `real-agent setup` command.
 - **Evidence:** `check_plugins`'s `sessionFolder`, and the setup skill's first step.
@@ -57,6 +58,59 @@ Once the owner is signed in, the setup folder is their one folder, for setup, st
 and records alike. An owner set up before also has a work folder, which keeps working as any other folder.
 
 **AI guided:** the agent says this is the owner's setup folder, and hands over to the setup skill, which guides the owner from there.
+
+## Sign in to a firm already set up
+
+Real Agent is set up once for each firm. A person whose firm already uses Real Agent signs in to it on each new
+computer or folder. They never set it up again.
+
+They say "Sign me in to Real Agent", or that their firm already uses Real Agent, that they have an account, or that
+they have an invitation code. They need only their email and their firm's short name, the last part of the firm's Real Agent address,
+`https://mcp.realagent.network/<short name>`. An administrator can tell them it. A new person also needs the one-time
+invitation code an administrator gave them.
+
+- **Responsible:** the person signing in.
+- **Person:** gives their email and the firm's short name, or its Real Agent address, and says whether they have an
+  invitation code. Then they click **Run** on the command, and type their password at its hidden prompt. With an
+  authenticator app on the account, they also type its six-digit code. A new person types their invitation code and
+  chooses a password, twice, at its hidden prompts.
+- **The agent:** asks in one question for the email, the short name, and whether they have an invitation code they
+  have not used yet, and nothing else. It never asks for the code itself. It calls `check_plugins` with `email`,
+  `firm`, and `invited` true when they have an unused code. Its `signIn` gives the one command, with the plugin's own `real-agent.mjs`
+  by its full path, and the folder it signs in:
+  - in a session on a folder that names an agent and is not signed in, such as the `real-agent-admin` folder the
+    website's steps made, that folder, with its agent;
+  - otherwise `~/real-agent`, with `@assistant:assistant`.
+
+  It says in one line which folder the command signs in.
+
+  It gives `signIn.command` as it is, alone in a single fenced code block tagged `bash`, which the desktop app gives a
+  Run button, and waits.
+
+  When `signIn.problem` is set, it says the problem in one line and asks again for what it names.
+
+  It never asks for the project's address or publishable key: `real-agent setup --firm` reads both from Real Agent's
+  connector. It never asks for, or accepts, a password or an invitation code.
+
+- **The command:** finds the firm on Real Agent's connector, makes the folder when it is not there, writes its agent,
+  installs the agent's plugin, signs in with the password typed at its prompt, and runs `real-agent sync`. With
+  `--join`, it first spends the invitation code at the firm's `okb-join`, which makes the person's sign-in with the
+  password they chose. It ends "Done. Start a new Code session on <folder>, and type: who am I?".
+- **When it stops:**
+  - "No firm uses Real Agent under the short name …": the agent asks the person to check the short name with an
+    administrator.
+  - "Supabase refused the sign-in": the email or password is wrong. A forgotten password is reset as "Problems" below
+    says.
+  - "That email and invitation code do not match an open invitation": the email or code is wrong, or the code is used
+    or more than 7 days old. The person checks both, or an administrator makes a new code with their agent.
+  - The person has no account and no invitation code: the agent says an administrator adds them with their agent,
+    and gives them a one-time invitation code, and stops. Owning the firm's Supabase project does not change this.
+- **Evidence:** the command's last line, and `whoami` in a new session on the folder.
+
+Owning the firm's Supabase project gives no Real Agent account. The person signs in with an account the firm's knowledge
+base holds, or an administrator adds them.
+
+**AI guided:** the agent gives the person the one command, and says which folder it signs in. It waits for them to say it has run, then names the new session to open.
 
 ## 1. One folder per person
 

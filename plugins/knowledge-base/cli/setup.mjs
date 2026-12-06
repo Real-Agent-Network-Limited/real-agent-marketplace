@@ -35,6 +35,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { accountEmail } from "../mcp/lib/session.mjs";
+import { findFirm, firmSlug } from "../mcp/lib/firm.mjs";
 import { readActor } from "../mcp/lib/actor-file.mjs";
 import { nodeMismatch } from "./node-version.mjs";
 import { osMismatch } from "./os-version.mjs";
@@ -58,8 +59,8 @@ export const OWNER_FOLDER = "real-agent-admin";
 /** What the owner types in a session on their folder to start setup. */
 export const OWNER_PHRASE = "Set up Real Agent";
 
-export const SETUP_USAGE = `Usage: node real-agent.mjs setup [--folder <folder>] --email <email> [--url <project URL> --key <publishable key>] [--agent <plugin>:<agent>] [--new-password]
-       node real-agent.mjs setup [--folder <folder>] --email <email> --url <project URL> --key <publishable key> --join [--agent <plugin>:<agent>]
+export const SETUP_USAGE = `Usage: node real-agent.mjs setup [--folder <folder>] --email <email> [--firm <short name> | --url <project URL> --key <publishable key>] [--agent <plugin>:<agent>] [--new-password]
+       node real-agent.mjs setup [--folder <folder>] --email <email> (--firm <short name> | --url <project URL> --key <publishable key>) --join [--agent <plugin>:<agent>]
        node real-agent.mjs setup --owner --folder <folder>
        node real-agent.mjs setup --owner [--folder <folder>] --folder-only
 
@@ -68,8 +69,9 @@ names another, where you put files for your agent and your agent keeps its work,
 from the ${MARKETPLACE_NAME} marketplace, and the person's sign-in as --email. A session opened on the
 folder then works as that person. Last, it runs real-agent sync in the folder, which installs the firm's own
 release of its plugins from OKB's Plugins scope in place of the public copy. --url and --key give the project's address and publishable key,
-from the Supabase dashboard's Connect button; without them the sign-in asks. --new-password replaces
-the first password.
+from the Supabase dashboard's Connect button; without them the sign-in asks. --firm gives your firm's short name instead,
+the last part of its Real Agent address, https://mcp.realagent.network/<short name>, and setup reads the project's address
+and publishable key from Real Agent's connector. --new-password replaces the first password.
 
 --join is for a person their administrator added with a one-time invitation code. The sign-in asks for the code
 and a password you choose, twice, and needs --url and --key.
@@ -82,7 +84,7 @@ The assistant does everything in that one folder: setup, staff, grants and appro
 --folder-only stops once the folder is made, ~/${OWNER_FOLDER} unless --folder names another, with no sign-in and no
 real-agent sync. The owner then types "${OWNER_PHRASE}" in a session opened on the folder.`;
 
-const VALUED = ["--email", "--folder", "--agent", "--url", "--key"];
+const VALUED = ["--email", "--folder", "--agent", "--url", "--key", "--firm"];
 
 /** The command line's options. */
 export function parseSetup(argv) {
@@ -100,14 +102,14 @@ export function parseSetup(argv) {
     } else throw new Error(`${word} is not an option of setup.`);
   }
   if (out.workFolder) {
-    const other = ["email", "url", "key", "agent"].filter(name => out[name] !== undefined).map(name => `--${name}`);
+    const other = ["email", "url", "key", "agent", "firm"].filter(name => out[name] !== undefined).map(name => `--${name}`);
     for (const [flag, on] of [["--new-password", out.newPassword], ["--join", out.join], ["--owner", out.owner], ["--folder-only", out.folderOnly]]) if (on) other.push(flag);
     if (other.length) throw new Error(`--work-folder takes only --folder, your setup folder, since it signs in with that folder's own sign-in: leave out ${other.join(", ")}.`);
     return out;
   }
   if (out.folderOnly && !out.owner) throw new Error("--folder-only goes with --owner.");
   if (out.owner) {
-    const other = ["email", "url", "key", "agent"].filter(name => out[name] !== undefined).map(name => `--${name}`);
+    const other = ["email", "url", "key", "agent", "firm"].filter(name => out[name] !== undefined).map(name => `--${name}`);
     if (out.newPassword) other.push("--new-password");
     if (out.join) other.push("--join");
     if (other.length) throw new Error(`--owner takes only --folder, since there is no project to sign in to yet: leave out ${other.join(", ")}.`);
@@ -119,7 +121,12 @@ export function parseSetup(argv) {
   if (!accountEmail(out.email)) throw new Error(`${out.email} is not an email address.`);
   out.email = accountEmail(out.email);
   if ((out.url === undefined) !== (out.key === undefined)) throw new Error("--url and --key go together.");
-  if (out.join && out.url === undefined) throw new Error("--join needs --url and --key, the project's address and publishable key.");
+  if (out.firm !== undefined) {
+    if (out.url !== undefined) throw new Error("--firm finds the project's address and publishable key, so leave out --url and --key.");
+    if (!firmSlug(out.firm)) throw new Error(`${out.firm} is not a firm's short name. It is the last part of your firm's Real Agent address, https://mcp.realagent.network/<short name>.`);
+    out.firm = firmSlug(out.firm);
+  }
+  if (out.join && out.url === undefined && out.firm === undefined) throw new Error("--join needs --firm, or --url and --key, the project's address and publishable key.");
   if (out.join && out.newPassword) throw new Error("--join and --new-password do not go together: with --join you choose your password.");
   out.agent ??= DEFAULT_AGENT;
   return out;
@@ -238,6 +245,15 @@ export function setup(argv, { home = homedir(), signInArgs, signInPath, syncArgs
     // A command printed before the assistant did the administrator's work, such as an earlier invitation, names the
     // business analyst: its folder gets the assistant, which does all the business analyst did.
     if (o.agent === OLD_OWNER_AGENT) o.agent = OWNER_AGENT;
+    // --firm reads the project's address and publishable key from Real Agent's connector first, so the person gives only
+    // their email and the firm's short name.
+    if (o.firm !== undefined) {
+      return findFirm(o.firm).then(firm => {
+        say(`Found ${firm.name} on Real Agent, at ${firm.url}.`);
+        return setup(argv.filter((w, i) => w !== "--firm" && argv[i - 1] !== "--firm").concat(["--url", firm.url, "--key", firm.key]),
+          { home, signInArgs, signInPath, syncArgs, marketplace, say, fail });
+      }, err => { fail(err.message); return 1; });
+    }
     const agents = marketplaceAgents(marketplace);
     if (!agents.includes(o.agent)) throw new StepFailed(`${o.agent} is not an agent in the ${MARKETPLACE_NAME} marketplace. Its agents are: ${agents.join(", ")}.`);
     const folder = resolve(o.folder ?? join(home, o.owner ? OWNER_FOLDER : DEFAULT_FOLDER));

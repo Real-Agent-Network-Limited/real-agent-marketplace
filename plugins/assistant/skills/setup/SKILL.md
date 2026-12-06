@@ -52,6 +52,8 @@ A step may tell the owner to start a new Code session on this folder and type so
 
 Setup runs in the owner's setup folder alone. The owner's install and the website's steps make it as `~/real-agent-admin`, or the install as the folder it named with `--folder`. An earlier install made it as `~/real-agent`, and an owner set up before keeps it. That folder's settings name the agent, so `check_plugins` gives its `sessionFolder.agent` as `assistant:assistant`, or `business-analyst:business-analyst`, its old name, on a computer real-agent sync has not moved yet.
 
+A person whose firm already uses Real Agent, or who says "Sign me in to Real Agent", is not setting a firm up, even in this folder. The agent runs none of this skill, and follows the knowledge-base plugin's actor skill's "Sign in to a firm already set up" instead.
+
 Once the owner is signed in, the setup folder is their one folder. The agent does setup, staff, grants and approvals there, and their routines and records too. An owner set up before also has a work folder, which keeps working as any other folder.
 
 When "Set up Real Agent", done or `/assistant:setup` arrives, the agent calls `check_plugins` first. When `sessionFolder` gives an `agent` other than `assistant:assistant` or its old name, or a folder another person signed in to, the session is on another folder. The agent runs no step of setup there, and calls nothing else. It offers to start setup in the owner's folder, as the records skill's "Starting the next session" says. When `check_plugins` is missing or fails, the agent follows "From the website" step 1 instead.

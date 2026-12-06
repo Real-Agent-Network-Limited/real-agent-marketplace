@@ -43,6 +43,8 @@ cd "<folder>"; node "$env:USERPROFILE\.claude\plugins\marketplaces\real-agent\pl
 
 Keep `--new-password` the first time, with a password your administrator created. A person who set their own password leaves it out. A person who has lost their password asks an administrator for a reset code, and presses **Reset your password** on Real Agent's sign-in page. They give their email, the code and a new password there, then sign in again without `--new-password`. Give the command with the folder's full path, from `whoami`'s `agentFolderPath` or `check_plugins`'s `sessionFolder`, in place of `<folder>`. A folder with no actor file is set up first, as the actor skill describes, with `real-agent setup --folder`.
 
+A person may say "Sign me in to Real Agent", or that their firm already uses Real Agent. Then follow the actor skill's "Sign in to a firm already set up".
+
 Once the person is signed in, call `okb_get_assigned`. Tell them how many open tasks are assigned to them. List each with its scope and finish date, and say whether it is overdue or blocked.
 
 ## Data in the database

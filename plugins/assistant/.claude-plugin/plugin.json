@@ -1,7 +1,7 @@
 {
   "name": "assistant",
   "description": "Real Agent's assistant, the one agent of every person in a firm, the owner and administrators included, for their firm's Real Agent knowledge base, the organisational knowledge base (OKB). It sets Real Agent up for the owner, keeps the firm's scopes, staff and grants for an administrator, and works on records for everyone, with the Dashboard button and the plugins, setup and update skills. Real Agent's connector serves the skills every firm gets.",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "author": {
     "name": "Real Agent"
   },

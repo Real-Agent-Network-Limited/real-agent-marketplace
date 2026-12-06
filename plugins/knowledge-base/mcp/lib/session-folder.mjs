@@ -4,10 +4,12 @@
 // the actor skill's "Connect a folder again" command. It reads and changes nothing in OKB.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readActor, readActorFile } from "./actor-file.mjs";
 import { accountEmail, PROJECT_REF } from "./session.mjs";
 import { shellQuote } from "./shell-quote.mjs";
+import { firmSlug } from "./firm.mjs";
 
 const real = path => { try { return realpathSync.native(path); } catch { return null; } };
 const samePath = (one, other) => process.platform === "win32" ? one.toLowerCase() === other.toLowerCase() : one === other;
@@ -213,4 +215,33 @@ export function sessionFolderStatus(session, { agentFolders = [], configDir = co
   }
   status.uploadProblems = uploadProblems(path);
   return status;
+}
+
+/** This plugin's own real-agent command, by its full path, so a command given to a person needs no alias or PATH. */
+export const REAL_AGENT_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), "../../cli/real-agent.mjs");
+
+/**
+ * The one command that signs a person in to a firm already set up, from their email and the firm's short name: the
+ * plugin's own real-agent setup, by its full path, with --firm, so the project's address and publishable key come from
+ * Real Agent's connector and the person types only their password. A session's folder that names an agent and is not
+ * signed in is the folder it signs in, with that agent, such as the real-agent-admin folder the website's steps made;
+ * otherwise it is ~/real-agent with the assistant. Setup makes the folder, writes its agent, installs the agent's plugin,
+ * signs in and runs real-agent sync. Null fields
+ * and a problem when the email or the short name will not do, or the session's folder is signed in already.
+ */
+export function firmSignInCommand(status, { email, firm, invited = false, platform = process.platform, home = homedir(), script = REAL_AGENT_SCRIPT } = {}) {
+  const account = accountEmail(email);
+  const slug = firmSlug(firm);
+  const problems = [];
+  if (!account || !PLAIN_EMAIL.test(account)) problems.push(`${email ?? "No email"} is not an email address.`);
+  if (!slug) problems.push(`${firm ?? "No short name"} is not a firm's short name: the last part of the firm's Real Agent address, https://mcp.realagent.network/<short name>.`);
+  if (status?.hasActorFile) problems.push(`${status.path} is signed in already. Start a new Code session on it, or name another folder.`);
+  if (problems.length) return { command: null, problem: problems.join(" ") };
+  const own = status && status.hasAgentSetting && AGENT_NAME.test(status.agent) ? status : null;
+  const folder = own ? own.path : join(home, "real-agent");
+  // A folder that names the business analyst, from before the assistant did the administrator's work, gets the assistant.
+  const agent = own && own.agent !== OLD_ADMIN_AGENT ? own.agent : agentByName();
+  const q = shellQuote(platform);
+  const command = `node ${q(script)} setup --folder ${q(folder)} --firm ${q(slug)} --email ${q(account)} --agent ${q(agent)}${invited ? " --join" : ""}`;
+  return { folder, agent, email: account, firm: slug, invited: Boolean(invited), shell: platform === "win32" ? "PowerShell" : "Terminal", command };
 }
